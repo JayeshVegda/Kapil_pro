@@ -48,6 +48,27 @@ const post = (route: string, body: unknown) => fetch(base + route, {
 })
 
 describe('Muse shared gateway — Sales', () => {
+  it('includes all six older diary receipts and preserves original dates without double-counting a posted match', () => {
+    const payments: Array<{ date: string; amount: number; mode: string; standalone_draft?: string }> = [
+      ['2026-10-27', 29500], ['2026-10-29', 14500], ['2026-10-29', 11500],
+      ['2026-11-03', 68600], ['2026-11-03', 14700], ['2026-11-03', 4800],
+    ].map(([date, amount]) => ({ date: String(date), amount: Number(amount), mode: 'Cash' }))
+    const payload = { customer: 'sambhu', date: '2026-11-05', book_no: 301, bill_no: 310, mkt: 900,
+      items: [{ item: 'sp', qty: 295, unit: 'kg', rate: 1000 }], payments }
+    const pending = { id: 'receiptdraft001', customer: customerId, ...payments[0], status: 'pending_review' }
+    const fixtures = { ...ledger, bills: [], billItems: [], payments: [], pendingReceipts: [pending],
+      customers: [{ ...ledger.customers[0], opening_balance: 634445 }] }
+    const proposal = (body: typeof payload, data: MuseSalesLedger = fixtures) => prepareSalesProposal(parseSalesRequest('bill', envelope(body)), data)
+    const preview = proposal(payload)
+    expect(preview.preview).toMatchObject({ previousBalance: 634445, creditsTotalRs: 143600, finalTotal: 785845, receiptConflicts: [{ standaloneDrafts: [{ id: pending.id }] }] })
+    expect(preview.payments.map((row) => [row.date, row.amount])).toEqual(payments.map((row) => [row.date, row.amount]))
+    const linked = proposal({ ...payload, payments: [{ ...payments[0], standalone_draft: pending.id }, ...payments.slice(1)] })
+    expect(linked.preview).toMatchObject({ finalTotal: 785845 })
+    expect(linked.preview).not.toHaveProperty('receiptConflicts')
+    expect(linked.payments[0]).toMatchObject({ standalone_draft: pending.id })
+    expect(() => proposal({ ...payload, payments: [{ ...payments[0], date: '2026-11-06' }] })).toThrow('on or before')
+    expect(() => proposal(payload, { ...fixtures, payments: [{ ...pending, id: 'posted' }] })).toThrow('already posted')
+  })
   it('uses the same key for modules, Sales dues and Purchase dues; leaves Casting off', async () => {
     expect(await (await get('/v1/modules')).json()).toMatchObject({ sales: true, purchase: true, casting: false })
     expect((await get('/v1/purchase/dues')).status).toBe(200)

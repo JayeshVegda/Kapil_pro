@@ -9,6 +9,7 @@ type ExportOptions = {
   /** If set, output JPEG is scaled to this width (px); aspect ratio preserved. Must not be passed as html-to-image width/height (that only pads with empty space). */
   preferredWidthPx?: number
   maxHeightPx?: number
+  fontEmbedCSS?: string
 }
 
 export { BILL_JPEG_OUTPUT_WIDTH_PX } from '@/lib/image-export-config'
@@ -106,7 +107,8 @@ export async function exportNodeAsJpgBlob(node: HTMLElement, options: Omit<Expor
       pixelRatio,
       backgroundColor,
       cacheBust: true,
-      skipFonts: true,
+      skipFonts: options.fontEmbedCSS === undefined,
+      fontEmbedCSS: options.fontEmbedCSS,
     })
   } catch {
     // Fall back to html2canvas below.

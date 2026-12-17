@@ -52,13 +52,10 @@ export function parseCastingSessionDraft(version: unknown, payload: unknown): Pa
       if (!batch.inputs.length) throw new Error(`Batch ${index + 1} needs at least one material input`)
       if (batch.wireOut <= 0) throw new Error(`Batch ${index + 1} wire out must be greater than zero`)
       if (batch.wireOut > MAX_KG || batch.mel > MAX_KG) throw new Error(`Batch ${index + 1} weight exceeds the draft limit`)
-      let inputMilliKg = 0
       for (const input of batch.inputs) {
         if (input.qty <= 0) throw new Error(`Batch ${index + 1} input quantity must be greater than zero`)
         if (input.qty > MAX_KG || input.rate > MAX_RATE_RS) throw new Error(`Batch ${index + 1} input exceeds the draft limit`)
-        inputMilliKg += Math.round(input.qty * 1000)
       }
-      if (Math.round(batch.wireOut * 1000) > inputMilliKg) throw new Error(`Batch ${index + 1} wire out cannot exceed total material input`)
     }
     return { kind: 'valid', value: p, coalKg, coalRate, workerSalary, batches }
   } catch (error) {
@@ -66,6 +63,6 @@ export function parseCastingSessionDraft(version: unknown, payload: unknown): Pa
   }
 }
 
-export function matchCastingMaterial<T extends { id: string; name: string; aliases?: string; isActive?: boolean }>(name: string, idValue: string | undefined, materials: T[]): T | null {
+export function matchCastingMaterial<T extends { id: string; name: string; aliases?: string; legacyIds?: string[]; isActive?: boolean }>(name: string, idValue: string | undefined, materials: T[]): T | null {
   return matchPurchaseMaster(name, idValue, materials.map((material) => ({ ...material, active: material.isActive !== false }))) as T | null
 }

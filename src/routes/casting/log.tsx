@@ -1,5 +1,5 @@
 import { CastingSessionEditor } from '@/components/casting/casting-session-editor'
-import { inputClass as baseInputClass } from '@/components/ui/form-control-classes'
+import { buttonClass, inputClass as baseInputClass } from '@/components/ui/form-control-classes'
 import { LogsPager, LogsTableCard, LogsToolbarCard, defaultLogFromDate, useLogsPager } from '@/components/logging/logs-shell'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -7,12 +7,12 @@ import { Edit3, Eye, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { z } from 'zod'
 import { toUserMessage } from '@/app/errors'
-import { deleteCastingSession, loadCastingSession, loadCastingSessions, saveCastingSession } from '@/data/casting'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { loadCastingSession, loadCastingSessions, restoreCastingSession, saveCastingSession, voidCastingSession } from '@/data/casting'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { CastingTicket } from '@/components/casting/casting-ticket'
 import type { CastingSessionTrashSnapshot, CastingSessionWithInputs, CastingTrashEntry } from '@/domain/casting-types'
 import { cleanupExpiredCastingTrash } from '@/domain/casting-trash'
+import { calculateCastingCost } from '@/domain/casting-calculations'
 import { formatFullDate, getLocalIsoDate } from '@/lib/date'
 import { formatInrInteger } from '@/lib/inr-format'
 
@@ -76,6 +76,7 @@ export function CastingLogPage() {
   const [viewing, setViewing] = useState<CastingSessionWithInputs | null>(null)
   const [editing, setEditing] = useState<CastingSessionWithInputs | null>(null)
   const [deletingSession, setDeletingSession] = useState<CastingSessionWithInputs | null>(null)
+  const [voidReason, setVoidReason] = useState('')
   useEffect(() => {
     if (sessionId && sessionDate && action) {
       setDateFrom(sessionDate)
@@ -84,9 +85,10 @@ export function CastingLogPage() {
   }, [action, sessionDate, sessionId])
 
   const sessionsQuery = useQuery({
-    queryKey: [...CASTING_LOG_KEY, dateFrom, dateTo],
+    queryKey: [...CASTING_LOG_KEY, dateFrom, dateTo, viewMode],
     queryFn: () =>
       loadCastingSessions({
+        voided: viewMode === 'deleted',
         ...(dateFrom ? { from: dateFrom } : {}),
         ...(dateTo ? { to: dateTo } : {}),
       }),
@@ -122,16 +124,22 @@ export function CastingLogPage() {
   }, [baseSessions, search])
 
   const visibleRows = useMemo(() => {
-    if (viewMode === 'active') return filteredSessions.filter((s) => !trashMap.has(`casting:${s.id}`))
-    return trashEntries.map((e) => snapshotToSession(e.snapshot))
-  }, [filteredSessions, trashEntries, trashMap, viewMode])
+    if (viewMode === 'active') return filteredSessions
+    return [...filteredSessions, ...trashEntries.map((entry) => snapshotToSession(entry.snapshot)).filter((session) =>
+      matchesSearch(session, search) && (!dateFrom || session.date >= dateFrom) && (!dateTo || session.date <= dateTo))]
+  }, [dateFrom, dateTo, filteredSessions, search, trashEntries, viewMode])
 
   const pager = useLogsPager(visibleRows)
 
   function snapshotToSession(snap: CastingSessionTrashSnapshot): CastingSessionWithInputs {
+    const actual = calculateCastingCost({
+      batches: [{ batchNumber: 1, inputs: snap.inputs, wireOut: snap.wireOut, mel: snap.wastage }],
+      coalKg: snap.coalKg, coalRate: snap.coalRate, workerSalary: snap.workerSalary,
+    })
     return {
       id: snap.id,
       costFormulaVersion: snap.costFormulaVersion ?? 1,
+      readyCostOverrides: snap.readyCostOverrides,
       date: snap.date,
       coalKg: snap.coalKg,
       coalRate: snap.coalRate,
@@ -141,9 +149,9 @@ export function CastingLogPage() {
       wastage: snap.wastage,
       cholIn: snap.cholIn,
       costPerKg: snap.costPerKg,
-      metalCostPerKg: snap.costPerKg,
-      coalCostPerKg: 0,
-      workerCostPerKg: 0,
+      metalCostPerKg: actual.metalCostPerKg,
+      coalCostPerKg: actual.coalCostPerKg,
+      workerCostPerKg: actual.workerCostPerKg,
       finalProductCostPerKg: snap.finalProductCostPerKg,
       totalWireOut: snap.wireOut,
       totalMel: snap.wastage,
@@ -164,49 +172,26 @@ export function CastingLogPage() {
     }
   }
 
-  const deleteMutation = useMutation({
-    mutationFn: async (session: CastingSessionWithInputs) => {
-      const snapshot: CastingSessionTrashSnapshot = {
-        id: session.id,
-        costFormulaVersion: session.costFormulaVersion,
-        date: session.date,
-        coalKg: session.coalKg,
-        coalRate: session.coalRate,
-        workerSalary: session.workerSalary,
-        unit: session.unit,
-        wireOut: session.wireOut,
-        wastage: session.wastage,
-        cholIn: session.cholIn,
-        costPerKg: session.costPerKg,
-        finalProductCostPerKg: session.finalProductCostPerKg,
-        totalInputCost: session.totalInputCost,
-        totalInputKg: session.totalInputKg,
-        note: session.note,
-        inputs: session.inputs.map((i) => ({
-          materialName: i.materialName,
-          qty: i.qty,
-          rate: i.rate,
-          amount: i.amount,
-        })),
-      }
-      await deleteCastingSession(session.id)
-      return { key: `casting:${session.id}`, snapshot }
-    },
-    onSuccess: async ({ key, snapshot }) => {
-      const next = cleanupExpiredCastingTrash([...trashEntries, { key, deletedAt: Date.now(), snapshot }])
-      setTrashEntries(next)
-      writeTrash(next)
-      setStatusText('Session moved to temporary trash.')
+  const voidMutation = useMutation({
+    mutationFn: () => voidCastingSession(deletingSession!.id, voidReason),
+    onSuccess: async () => {
+      setDeletingSession(null)
+      setStatusText('Session voided.')
       await invalidateCastingQueries(queryClient)
     },
-    onError: (e) => setStatusText(toUserMessage(e)),
   })
 
   const restoreMutation = useMutation({
-    mutationFn: async (entry: CastingTrashEntry) => {
+    mutationFn: async (row: CastingSessionWithInputs) => {
+      const entry = trashMap.get(`casting:${row.id}`)
+      if (!entry) {
+        await restoreCastingSession(row.id)
+        return null
+      }
       const s = entry.snapshot
       await saveCastingSession({
         costFormulaVersion: s.costFormulaVersion ?? 1,
+        readyCostOverrides: s.readyCostOverrides,
         date: s.date,
         coalKg: s.coalKg,
         coalRate: s.coalRate,
@@ -221,9 +206,11 @@ export function CastingLogPage() {
       return entry
     },
     onSuccess: async (entry) => {
-      const next = trashEntries.filter((t) => t.key !== entry.key)
-      setTrashEntries(next)
-      writeTrash(next)
+      if (entry) {
+        const next = trashEntries.filter((t) => t.key !== entry.key)
+        setTrashEntries(next)
+        writeTrash(next)
+      }
       setStatusText('Session restored.')
       await invalidateCastingQueries(queryClient)
     },
@@ -234,7 +221,8 @@ export function CastingLogPage() {
     await Promise.all([
       qc.invalidateQueries({ queryKey: CASTING_SESSIONS_KEY }),
       qc.invalidateQueries({ queryKey: CASTING_LOG_KEY }),
-      qc.invalidateQueries({ queryKey: ['latest-casting-defaults'] }),
+      ...['casting-stock', 'latest-casting-defaults', 'casting-session-link', 'casting-sessions-all', 'casting-report', 'calendar-casting', 'company-report-casting-data']
+        .map((key) => qc.invalidateQueries({ queryKey: [key] })),
     ])
   }
 
@@ -254,8 +242,14 @@ export function CastingLogPage() {
     handledAction.current = actionKey
     if (action === 'view') setViewing(session)
     else if (action === 'edit') openEdit(session)
-    else setDeletingSession(session)
+    else openVoid(session)
   }, [action, sessionId, sessionsQuery.data, linkedSession.data])
+
+  function openVoid(session: CastingSessionWithInputs) {
+    voidMutation.reset()
+    setVoidReason('')
+    setDeletingSession(session)
+  }
 
   function closeEdit() {
     setEditing(null)
@@ -291,7 +285,7 @@ export function CastingLogPage() {
   }, [visibleRows])
 
   const helperStatus = statusText || (action === 'view' && (linkedSession.isError || linkedSession.data === null)
-    ? 'The linked casting session is no longer available.' : deleteMutation.isPending ? 'Deleting...' : '')
+    ? 'The linked casting session is no longer available.' : voidMutation.isPending ? 'Voiding…' : '')
 
   return (
     <div className="w-full space-y-5 px-3 pb-8 pt-3 sm:px-4 lg:px-6">
@@ -311,7 +305,7 @@ export function CastingLogPage() {
               Active logs
             </button>
             <button type="button" aria-pressed={viewMode === 'deleted'} className={`rounded-md px-3 py-1.5 transition ${viewMode === 'deleted' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`} onClick={() => setViewMode('deleted')}>
-              Temporary trash
+              Voided
             </button>
           </div>
           <div className="relative w-full sm:w-56">
@@ -429,24 +423,22 @@ export function CastingLogPage() {
                             <button
                               type="button"
                               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-100 bg-white hover:bg-rose-50 text-xs font-semibold text-rose-600 px-3 py-1.5 transition shadow-sm"
-                              onClick={() => setDeletingSession(row)}
+                              onClick={() => openVoid(row)}
                             >
-                              <Trash2 size={12} /> Delete
+                              <Trash2 size={12} /> Void
                             </button>
                           </>
                         )}
                         {viewMode === 'deleted' && (
                           <>
-                            <span className="inline-flex items-center rounded-lg bg-amber-50/60 text-amber-700 px-2 py-1 text-[11px] font-semibold border border-amber-100/50">
-                              {formatTimeLeft(trashMap.get(`casting:${row.id}`)?.deletedAt ?? Date.now())}
+                            <span className="self-center text-xs text-muted-foreground" title={row.voidReason}>
+                              {row.voided ? row.voidReason || 'Voided' : `Browser backup · ${formatTimeLeft(trashMap.get(`casting:${row.id}`)?.deletedAt ?? Date.now())}`}
                             </span>
+                            <button type="button" className={buttonClass('secondary')} onClick={() => setViewing(row)}><Eye size={12} /> View</button>
                             <button
                               type="button"
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-100 bg-white hover:bg-emerald-50 text-xs font-semibold text-emerald-700 px-3 py-1.5 transition shadow-sm"
-                              onClick={() => {
-                                const entry = trashMap.get(`casting:${row.id}`)
-                                if (entry) void restoreMutation.mutateAsync(entry)
-                              }}
+                              className={buttonClass('secondary')}
+                              onClick={() => restoreMutation.mutate(row)}
                               disabled={restoreMutation.isPending}
                             >
                               <RotateCcw size={12} /> Restore
@@ -465,16 +457,20 @@ export function CastingLogPage() {
 
       <LogsPager {...pager} />
 
-      <ConfirmDialog
-        open={Boolean(deletingSession)}
-        onOpenChange={(open) => { if (!open) setDeletingSession(null) }}
-        title="Delete Casting Session"
-        description={deletingSession ? `Move the ${formatFullDate(deletingSession.date)} session (${deletingSession.unit} runs, ${deletingSession.wireOut.toFixed(3)} kg wire out) to temporary trash for 3 hours?` : undefined}
-        confirmLabel="Delete session"
-        tone="danger"
-        pending={deleteMutation.isPending}
-        onConfirm={() => { if (deletingSession) void deleteMutation.mutateAsync(deletingSession).then(() => setDeletingSession(null)) }}
-      />
+      {deletingSession && <Dialog open onOpenChange={(open) => { if (!open && !voidMutation.isPending) setDeletingSession(null) }}>
+        <DialogContent>
+          <DialogTitle>Void Casting Session</DialogTitle>
+          <p className="text-sm text-muted-foreground">The {formatFullDate(deletingSession.date)} session will be removed from active reports. Its batches and ticket stay available under Voided.</p>
+          <label className="space-y-1 text-sm font-medium">Reason
+            <input className={inputClass} value={voidReason} maxLength={300} onChange={(event) => setVoidReason(event.target.value)} />
+          </label>
+          {voidMutation.error && <p role="alert" className="text-sm text-destructive">{toUserMessage(voidMutation.error)}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className={buttonClass('secondary')} disabled={voidMutation.isPending} onClick={() => setDeletingSession(null)}>Cancel</button>
+            <button type="button" className={buttonClass('danger')} disabled={!voidReason.trim() || voidMutation.isPending} onClick={() => voidMutation.mutate()}>Void session</button>
+          </div>
+        </DialogContent>
+      </Dialog>}
 
       {/* View Casting Session Modal: centered, sharing the printed ticket */}
       {viewing && (

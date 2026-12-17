@@ -11,7 +11,7 @@ import { num, text, day, bool, mapSupplier, mapItem, mapBill, mapLine, mapAdjust
 import { nextPurchaseInNo } from '@/domain/in-no'
 import { findItemNameCollision, itemNameKey, normalizeItemName } from '@/domain/purchase-item-name'
 import { matchPurchaseMaster, normalizePurchaseAliases } from '@/domain/purchase-bill-draft'
-import { MAX_PURCHASE_BILL_PAISE, MAX_PURCHASE_RATE_MILLI, MAX_PURCHASE_WEIGHT_G, sumPaise } from '@/domain/supplier-units'
+import { MAX_PURCHASE_BILL_PAISE, MAX_PURCHASE_RATE_MILLI, MAX_PURCHASE_WEIGHT_G, lineAmountPaise, sumPaise } from '@/domain/supplier-units'
 import { parsePurchasePaymentDraft } from '@/domain/purchase-payment-draft'
 import { prepareMusePurchaseAction } from '@/domain/muse-purchase-actions'
 import { bundleToLedgerInput, bundleToSettlementInput } from '@/domain/supplier-bundle'
@@ -66,6 +66,9 @@ export type SupplierView = {
 }
 
 export type PurchaseItemView = {
+  castingEnabled?: boolean
+  legacyIds?: string[]
+  mergedInto?: string
   id: string
   name: string
   aliases?: string
@@ -114,6 +117,10 @@ export type PurchaseAdjustmentView = {
 
 export type PurchaseBardanView = {
   bagCount?: number
+  cancelled?: boolean
+  cancelReason?: string
+  advancePaymentId?: string
+  revision?: number
   id: string
   billId: string
   bardanG: number
@@ -317,23 +324,26 @@ export async function reactivateSupplier(supplierId: string): Promise<SupplierVi
 // ---------------------------------------------------------------------------
 
 export async function listPurchaseItems(): Promise<PurchaseItemView[]> {
-  return runDataOperation('list-purchase-items', async () => fetchAll<PurchaseItemView>('purchase_items', mapItem, { sort: 'name' }))
+  return runDataOperation('list-purchase-items', async () => {
+    const items = await fetchAll<PurchaseItemView>('purchase_items', mapItem, { sort: 'name' })
+    return items.filter((item) => !item.mergedInto)
+  })
 }
 
-export async function createPurchaseItem(name: string): Promise<PurchaseItemView> {
+export async function createPurchaseItem(name: string, castingEnabled = true): Promise<PurchaseItemView> {
   return runDataOperation('create-purchase-item', async () => {
     const candidate = normalizeItemName(name)
     if (!candidate) throw new Error('Item name cannot be empty.')
     const existing = await pb.collection('purchase_items').getFullList({ fields: 'name' })
     const collision = findItemNameCollision(candidate, (existing as unknown as Array<{ name?: string }>).map((row) => ({ name: String(row.name ?? '') })))
     if (collision) throw new Error(`Item "${collision.name}" already exists.`)
-    const row = (await pb.collection('purchase_items').create({ name: candidate, active: true })) as PBRow
+    const row = (await pb.collection('purchase_items').create({ name: candidate, active: true, casting_enabled: castingEnabled })) as PBRow
     await writeAuditRow({ collection: 'purchase_items', recordId: row.id, action: 'create', after: { name: candidate } })
     return mapItem(row)
   })
 }
 
-export async function renamePurchaseItem(itemId: string, name: string, aliases?: string): Promise<PurchaseItemView> {
+export async function renamePurchaseItem(itemId: string, name: string, aliases?: string, castingEnabled?: boolean): Promise<PurchaseItemView> {
   return runDataOperation('rename-purchase-item', async () => {
     const candidate = normalizeItemName(name)
     if (!candidate) throw new Error('Item name cannot be empty.')
@@ -346,7 +356,7 @@ export async function renamePurchaseItem(itemId: string, name: string, aliases?:
       `${aliases ?? text(before.aliases)}${itemNameKey(text(before.name)) !== itemNameKey(candidate) ? `\n${text(before.name)}` : ''}`,
       candidate,
     )
-    const row = (await pb.collection('purchase_items').update(itemId, { name: candidate, aliases: nextAliases })) as PBRow
+    const row = (await pb.collection('purchase_items').update(itemId, { name: candidate, aliases: nextAliases, ...(castingEnabled === undefined ? {} : { casting_enabled: castingEnabled }) })) as PBRow
     await writeAuditRow({ collection: 'purchase_items', recordId: itemId, action: 'rename', before, after: { name: candidate, aliases: nextAliases } })
     return mapItem(row)
   })
@@ -365,7 +375,7 @@ export async function deletePurchaseItem(itemId: string): Promise<void> {
   return runDataOperation('delete-purchase-item', async () => {
     const before = (await pb.collection('purchase_items').getOne(itemId)) as PBRow
     const count = await countItemReferences('purchase', itemId, text(before.name))
-    if (count > 0) throw new Error(`Used in ${count} purchase bill lines. Deactivate this item instead.`)
+    if (count > 0 || await countItemReferences('casting', itemId, text(before.name)) > 0) throw new Error('Used on a chitty. Deactivate this material to keep its history.')
     await pb.collection('purchase_items').delete(itemId)
     await writeAuditRow({ collection: 'purchase_items', recordId: itemId, action: 'delete', before, after: null })
   })
@@ -518,8 +528,10 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
           })
         }
         for (const entry of input.bardan ?? []) {
-          batch.collection('purchase_bardan').create({
-            id: generateRecordId(),
+          const bardanId = generateRecordId()
+          const paymentId = entry.method === 'advance' && (entry.creditPaise ?? 0) > 0 ? generateRecordId() : ''
+          const bardanPayload = {
+            id: bardanId,
             bill: billId,
             bardan_g: entry.bardanG,
             rate_line: entry.rateLineIndex != null && entry.rateLineIndex >= 0 ? lineIds[entry.rateLineIndex] ?? '' : '',
@@ -529,9 +541,9 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
             cash_amount_paise: entry.cashAmountPaise ?? 0,
             date: entry.date ?? input.date,
             note: writeSettledBagCount(entry.note ?? '', entry.bagCount),
-          })
-          if (entry.method === 'advance' && (entry.creditPaise ?? 0) > 0) {
-            const paymentId = generateRecordId()
+            bag_count: entry.bagCount ?? 0,
+          }
+          if (paymentId) {
             const paymentPayload = {
               id: paymentId, supplier: input.supplierId, date: entry.date ?? input.date,
               pool: input.pool, kind: 'bardan_advance', amount_paise: entry.creditPaise,
@@ -544,6 +556,12 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
               after_json: JSON.stringify(paymentPayload), actor: currentActor(),
             })
           }
+          const linked = { ...bardanPayload, advance_payment: paymentId }
+          batch.collection('purchase_bardan').create(linked)
+          batch.collection('purchase_audit_log').create({
+            collection: 'purchase_bardan', record_id: bardanId, action: 'create',
+            after_json: JSON.stringify(linked), actor: currentActor(),
+          })
         }
         if (input.payment) {
           const paymentId = generateRecordId()
@@ -631,6 +649,11 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
     const beforeBill = (await pb.collection('purchase_bills').getOne(billId)) as PBRow
     const oldLines = await pb.collection('purchase_bill_lines').getFullList({ filter: `bill = "${billId}"` })
     const oldAdjustments = await pb.collection('purchase_bill_adjustments').getFullList({ filter: `bill = "${billId}"` })
+    const savedBardan = await fetchAll('purchase_bardan', mapBardan, { filter: `bill = "${billId}"` })
+    const activeBardan = savedBardan.filter((entry) => !entry.cancelled)
+    if ((input.supplierId !== text(beforeBill.supplier) || input.pool !== text(beforeBill.pool)) && activeBardan.some((entry) => entry.method === 'advance')) {
+      throw new Error('Void the existing Bardan advance before changing the supplier or pool.')
+    }
 
     const billPayload = {
       supplier: input.supplierId,
@@ -654,6 +677,21 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       if (keepId) claimedLineIds.add(keepId)
       return { line, keepId, recordId: keepId || generateRecordId() }
     })
+    for (const { line, keepId } of lineOps) {
+      const entries = activeBardan.filter((entry) => keepId && entry.rateLineId === keepId)
+      const deductions = entries.filter((entry) => entry.method === 'deduct')
+      const count = purchaseReceiptBagCount(line.receiptMemo ?? oldMemos[keepId])
+      const settled = entries.reduce((sum, entry) => sum + (entry.bagCount ?? 0), 0)
+      const previousCount = purchaseReceiptBagCount(oldMemos[keepId])
+      if (((count > 0 || previousCount > 0) && settled > count) ||
+          deductions.reduce((sum, entry) => sum + entry.bardanG, 0) > line.weightG ||
+          deductions.reduce((sum, entry) => sum + entry.creditPaise, 0) > line.amountPaise) {
+        throw new Error('Correct the saved Bardan settlement before reducing its item count, weight or amount.')
+      }
+    }
+    if (activeBardan.some((entry) => entry.rateLineId && !claimedLineIds.has(entry.rateLineId))) {
+      throw new Error('Void or move the Bardan settlement before removing its item line.')
+    }
     billPayload.private_note = formatPurchaseLineMemos(billPayload.private_note, Object.fromEntries(lineOps.map(({ line, keepId, recordId }) => [recordId, line.receiptMemo ?? (keepId ? oldMemos[keepId] ?? '' : '')])))
 
     const saved = await executeConfirmedBatch({
@@ -684,23 +722,8 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       }
     }
 
-    // Lines removed by the edit are unlinked from bardan first, so the entries
-    // survive with their rate_milli snapshot instead of being cascade-deleted.
     for (const oldLine of oldLines) {
       if (claimedLineIds.has(oldLine.id)) continue
-      const linkedBardan = await pb.collection('purchase_bardan').getFullList({ filter: `rate_line = "${oldLine.id}"` })
-      for (const entry of linkedBardan) {
-        const unlinkPayload = { rate_line: '' }
-        batch.collection('purchase_bardan').update(entry.id, unlinkPayload)
-        batch.collection('purchase_audit_log').create({
-          collection: 'purchase_bardan',
-          record_id: entry.id,
-          action: 'unlink_rate_line',
-          before_json: JSON.stringify({ rate_line: oldLine.id }),
-          after_json: JSON.stringify(unlinkPayload),
-          actor: currentActor(),
-        })
-      }
       batch.collection('purchase_bill_lines').delete(oldLine.id)
     }
 
@@ -763,82 +786,148 @@ export type PurchaseBardanEntryInput = {
   note?: string
 }
 
-export async function addPurchaseBardanEntry(input: PurchaseBardanEntryInput): Promise<PurchaseBardanView> {
-  return runDataOperation('add-purchase-bardan-entry', async () => {
-    const bill = (await pb.collection('purchase_bills').getOne(input.billId)) as PBRow
-    if (bool(bill.cancelled)) throw new Error('Bardan cannot be added to a voided bill.')
-    const saved = await executeConfirmedBatch({
-      confirmationCollection: 'purchase_bardan', scope: input.billId,
-      label: `Bardan entry for bill ${text(bill.in_no)}`, input,
-      build: async (bardanId) => {
-    if (input.bagCount !== undefined) {
-      const detail = await loadPurchaseBill(input.billId)
-      const line = detail.lines.find((row) => row.id === input.rateLineId)
-      const allowPreviouslyUnrecorded = input.actionDraftId && line && purchaseReceiptBagCount(line.receiptMemo) === 0 && detail.bardan.length === 0
-      if (detail.bill.cancelled || !line || !Number.isSafeInteger(input.bagCount) || input.bagCount <= 0 ||
-        (!allowPreviouslyUnrecorded && input.bagCount > remainingPurchaseBags(line, detail.bardan))) {
-        throw new Error('The remaining bag count changed. Reopen Add Bardan and review the bill.')
-      }
-      if ((input.method === 'deduct' || input.method === 'advance' || input.actionDraftId) && line.rateMilli !== input.rateMilli) {
-        throw new Error('The bill rate changed. Reopen Add Bardan and review the rate.')
-      }
-    }
-    const bardanPayload = {
-      id: bardanId,
-      bill: input.billId,
-      bardan_g: input.bardanG,
-      rate_line: input.rateLineId ?? '',
-      rate_milli: input.rateMilli,
-      method: input.method,
-      credit_paise: input.creditPaise ?? 0,
-      cash_amount_paise: input.cashAmountPaise ?? 0,
-      date: input.date || String(bill.date ?? ''),
-      note: writeSettledBagCount(input.note ?? '', input.bagCount),
-    }
+type BardanCorrection = { entryId: string; reason?: string; expectedRevision?: number }
 
-    const batch = pb.createBatch()
-    batch.collection('purchase_bardan').create(bardanPayload)
-    if (input.actionDraftId) {
-      batch.collection('muse_purchase_action_drafts').update(input.actionDraftId, { status: 'approved', converted_record: bardanId })
-    }
+async function linkedBardanAdvance(bill: PurchaseBillDetail, entry: PurchaseBardanView) {
+  if (entry.advancePaymentId) return pb.collection('supplier_payments').getOne<PBRow>(entry.advancePaymentId)
+  if (entry.method !== 'advance') return null
 
-    if (input.method === 'advance' && (input.creditPaise ?? 0) > 0) {
-      const paymentId = generateRecordId()
-      const paymentPayload = {
-        id: paymentId,
-        supplier: bill.supplier,
-        date: input.date || String(bill.date ?? ''),
-        pool: bill.pool,
-        kind: 'bardan_advance',
-        amount_paise: input.creditPaise ?? 0,
-        mode: 'other',
-        reference: `Bardan Advance (Bill ${bill.in_no})`,
-        payee_name: '',
-        private_note: input.note ?? '',
-      }
-      batch.collection('supplier_payments').create(paymentPayload)
-      batch.collection('purchase_audit_log').create({
-        collection: 'supplier_payments',
-        record_id: paymentId,
-        action: 'create',
-        after_json: JSON.stringify(paymentPayload),
-        actor: currentActor(),
-      })
-    }
-
-    batch.collection('purchase_audit_log').create({
-      collection: 'purchase_bardan',
-      record_id: bardanId,
-      action: 'create',
-      after_json: JSON.stringify(bardanPayload),
-      actor: currentActor(),
-    })
-
-    return { batch, record: bardanPayload }
-      },
-    })
-    return mapBardan(saved)
+  const reference = `Bardan Advance (Bill ${bill.bill.inNo})`
+  const candidates = await pb.collection('supplier_payments').getFullList<PBRow>({
+    filter: pb.filter('supplier = {:supplier} && pool = {:pool} && kind = "bardan_advance" && reference = {:reference}', {
+      supplier: bill.bill.supplierId, pool: bill.bill.pool, reference,
+    }),
   })
+  const entries = [...bill.bardan, ...(bill.voidedBardan ?? [])]
+  const claimed = new Set(entries.map((row) => row.advancePaymentId).filter(Boolean))
+  const matches = candidates.filter((row) => !claimed.has(row.id) && num(row.amount_paise) === entry.creditPaise && day(row.date) === entry.date)
+  const identical = entries.filter((row) => !row.advancePaymentId && row.method === 'advance' && row.date === entry.date && row.creditPaise === entry.creditPaise)
+  if (matches.length !== 1 || identical.length !== 1) throw new Error('The historical Bardan advance could not be linked safely. Review the supplier ledger before correcting it.')
+  return matches[0]
+}
+
+async function saveBardan(input: PurchaseBardanEntryInput | { billId: string }, correction?: BardanCorrection) {
+  const reason = correction?.reason?.trim()
+  if (correction?.reason !== undefined && !reason) throw new Error('Enter a reason to void Bardan.')
+  const saved = await executeConfirmedBatch({
+    confirmationCollection: 'purchase_audit_log', scope: `bardan:${input.billId}`,
+    label: 'Bardan settlement', input: { input, correction },
+    recover: (audit) => JSON.parse(text(audit.after_json)) as PBRow,
+    build: async (auditId) => {
+      const detail = await loadPurchaseBill(input.billId)
+      if (detail.bill.cancelled) throw new Error('Bardan cannot be changed on a voided bill.')
+      const previous = correction ? detail.bardan.find((entry) => entry.id === correction.entryId) : undefined
+      if (correction && !previous) throw new Error('This Bardan entry is already voided or unavailable.')
+      const before = previous ? await pb.collection('purchase_bardan').getOne<PBRow>(previous.id) : null
+      if (correction?.expectedRevision !== undefined && before && num(before.revision) !== correction.expectedRevision) {
+        throw new Error('This Bardan entry changed. Reopen the bill and review it.')
+      }
+      const payment = previous ? await linkedBardanAdvance(detail, previous) : null
+      const bardanId = previous?.id ?? generateRecordId()
+      const batch = pb.createBatch()
+      let resultIndex = 0
+      const writeAudit = (collection: string, recordId: string, action: string, after: object, original?: object) => {
+        if (collection !== 'purchase_bardan') resultIndex += 2
+        batch.collection('purchase_audit_log').create({
+          ...(collection === 'purchase_bardan' ? { id: auditId } : {}),
+          collection, record_id: recordId, action,
+          before_json: original ? JSON.stringify(original) : '',
+          after_json: JSON.stringify(after), actor: currentActor(),
+        })
+      }
+
+      let patch: Record<string, unknown>
+      if (reason) {
+        patch = { cancelled: true, cancel_reason: reason, advance_payment: payment?.id ?? '' }
+        if (payment && !bool(payment.cancelled)) {
+          const voidCredit = { cancelled: true, cancel_reason: reason }
+          batch.collection('supplier_payments').update(payment.id, voidCredit)
+          writeAudit('supplier_payments', payment.id, 'cancel', voidCredit, payment)
+        }
+      } else {
+        if (!('method' in input)) throw new Error('Enter the Bardan settlement details.')
+        const line = detail.lines.find((row) => row.id === input.rateLineId)
+        const otherEntries = detail.bardan.filter((entry) => entry.id !== previous?.id)
+        const date = input.date || detail.bill.date
+        const [year, month, dayOfMonth] = date.split('-').map(Number)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !isValidCalendarDay(year, month, dayOfMonth)) throw new Error('Enter a valid Bardan date.')
+        requirePositiveInteger(input.bardanG, 'Bardan weight')
+        if (input.bardanG > MAX_PURCHASE_WEIGHT_G) throw new Error('Bardan weight exceeds the limit.')
+        if (!line || !['deduct', 'advance', 'in_kind', 'cash_back'].includes(input.method)) {
+          throw new Error('Choose an item on this bill and a valid settlement method.')
+        }
+        const expected = purchaseReceiptBagCount(line.receiptMemo)
+        const available = remainingPurchaseBags(line, otherEntries)
+        const bagCount = input.bagCount ?? 0
+        if (!Number.isSafeInteger(bagCount) || bagCount < 0 || (expected && (bagCount === 0 || bagCount > available))) {
+          throw new Error('The bag count exceeds the available bags. Reopen Bardan and check the line.')
+        }
+        const deducts = input.method === 'deduct'
+        const moneyMethod = deducts || input.method === 'advance'
+        const matchingPrevious = previous?.rateLineId === line.id && previous?.method === input.method
+        const rate = matchingPrevious ? previous.rateMilli : line.rateMilli
+        const credit = moneyMethod ? lineAmountPaise(input.bardanG, rate) : 0
+        const cash = input.method === 'cash_back' ? input.cashAmountPaise ?? 0 : 0
+        if (moneyMethod && (credit <= 0 || input.rateMilli !== rate)) throw new Error('The item rate changed. Reopen Bardan and check the rate.')
+        if (input.method === 'cash_back') requirePositiveInteger(cash, 'Cash memo amount')
+        if (deducts) {
+          const otherDeductions = otherEntries.filter((entry) => entry.method === 'deduct' && entry.rateLineId === line.id)
+          if (input.bardanG + otherDeductions.reduce((sum, entry) => sum + entry.bardanG, 0) > line.weightG ||
+              credit + otherDeductions.reduce((sum, entry) => sum + entry.creditPaise, 0) > line.amountPaise) {
+            throw new Error('Bardan deductions cannot exceed the item weight or amount.')
+          }
+        }
+
+        let paymentId = payment?.id ?? ''
+        if (input.method === 'advance') {
+          paymentId ||= generateRecordId()
+          const creditPatch = {
+            id: paymentId, supplier: detail.bill.supplierId, date, pool: detail.bill.pool,
+            kind: 'bardan_advance', amount_paise: credit, mode: 'other',
+            reference: `Bardan Advance (Bill ${detail.bill.inNo})`, payee_name: '',
+            private_note: input.note ?? '', cancelled: false, cancel_reason: '',
+          }
+          if (payment) batch.collection('supplier_payments').update(paymentId, creditPatch)
+          else batch.collection('supplier_payments').create(creditPatch)
+          writeAudit('supplier_payments', paymentId, payment ? 'update' : 'create', creditPatch, payment ?? undefined)
+        } else if (payment && !bool(payment.cancelled)) {
+          const voidCredit = { cancelled: true, cancel_reason: 'Bardan settlement method changed' }
+          batch.collection('supplier_payments').update(payment.id, voidCredit)
+          writeAudit('supplier_payments', payment.id, 'cancel', voidCredit, payment)
+        }
+
+        patch = {
+          bill: detail.bill.id, rate_line: line.id, bardan_g: input.bardanG, date,
+          method: input.method, rate_milli: rate, credit_paise: credit, cash_amount_paise: cash,
+          bag_count: bagCount, note: writeSettledBagCount(input.note ?? '', bagCount), advance_payment: paymentId,
+        }
+        if (input.actionDraftId) {
+          resultIndex += 1
+          batch.collection('muse_purchase_action_drafts').update(input.actionDraftId, { status: 'approved', converted_record: bardanId })
+        }
+      }
+
+      if (before) patch.revision = num(before.revision) + 1
+      const record = { ...before, ...patch, id: bardanId } as PBRow
+      if (before) batch.collection('purchase_bardan').update(bardanId, patch)
+      else batch.collection('purchase_bardan').create(record)
+      writeAudit('purchase_bardan', bardanId, reason ? 'cancel' : before ? 'update' : 'create', record, before ?? undefined)
+      return { batch, record, resultIndex }
+    },
+  })
+  return mapBardan(saved)
+}
+
+export function addPurchaseBardanEntry(input: PurchaseBardanEntryInput): Promise<PurchaseBardanView> {
+  return runDataOperation('add-purchase-bardan-entry', () => saveBardan(input))
+}
+
+export function updatePurchaseBardanEntry(entryId: string, input: PurchaseBardanEntryInput, expectedRevision?: number): Promise<PurchaseBardanView> {
+  return runDataOperation('update-purchase-bardan-entry', () => saveBardan(input, { entryId, expectedRevision }))
+}
+
+export function voidPurchaseBardanEntry(billId: string, entryId: string, reason: string, expectedRevision?: number): Promise<PurchaseBardanView> {
+  return runDataOperation('void-purchase-bardan-entry', () => saveBardan({ billId }, { entryId, reason, expectedRevision }))
 }
 
 async function voidPurchaseRecord(collection: 'purchase_bills' | 'supplier_payments', id: string, reason: string): Promise<PBRow> {
@@ -867,6 +956,8 @@ async function voidPurchaseRecord(collection: 'purchase_bills' | 'supplier_payme
 
 export async function cancelPurchaseBill(billId: string, reason: string): Promise<PurchaseBillView> {
   return runDataOperation('cancel-purchase-bill', async () => {
+    const detail = await loadPurchaseBill(billId)
+    if (detail.bardan.some((entry) => entry.method === 'advance')) throw new Error('Void the Bardan advance on this bill before voiding the bill.')
     return mapBill(await voidPurchaseRecord('purchase_bills', billId, reason))
   })
 }
@@ -1002,6 +1093,7 @@ export type PurchaseBillDetail = {
   lines: PurchaseLineView[]
   adjustments: PurchaseAdjustmentView[]
   bardan: PurchaseBardanView[]
+  voidedBardan?: PurchaseBardanView[]
   allocations: SupplierAllocationView[]
 }
 
@@ -1032,7 +1124,8 @@ export async function loadPurchaseBill(billId: string): Promise<PurchaseBillDeta
       bill: mapBill(billRaw as PBRow),
       lines: lines.map((line) => ({ ...line, receiptMemo: parsePurchaseLineMemos(text(billRaw.private_note))[line.id] ?? '' })),
       adjustments,
-      bardan,
+      bardan: bardan.filter((entry) => !entry.cancelled),
+      voidedBardan: bardan.filter((entry) => entry.cancelled),
       allocations,
     }
   })
@@ -1040,6 +1133,8 @@ export async function loadPurchaseBill(billId: string): Promise<PurchaseBillDeta
 
 export async function cancelSupplierPayment(paymentId: string, reason: string): Promise<SupplierPaymentView> {
   return runDataOperation('cancel-supplier-payment', async () => {
+    const payment = await pb.collection('supplier_payments').getOne<PBRow>(paymentId)
+    if (text(payment.kind) === 'bardan_advance') throw new Error('Void or edit the Bardan entry on its purchase bill to change this credit.')
     return mapPayment(await voidPurchaseRecord('supplier_payments', paymentId, reason))
   })
 }
@@ -1070,7 +1165,7 @@ async function readPurchaseCollections(): Promise<PurchaseCollections> {
     fetchAll(SUPPLIER_COLLECTIONS.bills, mapBill, { sort: 'date,created,id' }),
     fetchAll(SUPPLIER_COLLECTIONS.lines, mapLine, { sort: 'created,id' }),
     fetchAll(SUPPLIER_COLLECTIONS.adjustments, mapAdjustment, { sort: 'created,id' }),
-    fetchAll(SUPPLIER_COLLECTIONS.bardan, mapBardan, { sort: 'date,created,id' }),
+    fetchAll(SUPPLIER_COLLECTIONS.bardan, mapBardan, { sort: 'date,created,id' }).then((rows) => rows.filter((entry) => !entry.cancelled)),
     fetchAll(SUPPLIER_COLLECTIONS.payments, mapPayment, { sort: 'date,created,id' }),
     fetchAll(SUPPLIER_COLLECTIONS.allocations, mapAllocation, { sort: 'created,id' }),
   ])

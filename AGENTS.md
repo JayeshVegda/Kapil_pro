@@ -20,8 +20,8 @@ Kapil Billing is a high-speed, keyboard-first operations and financial managemen
 ## 2. Core Architectural & Financial Invariants
 
 ### Rule 1: Strict Three-Module Isolation
-Sales, Purchase, and Casting are **completely independent data worlds**.
-- **Separate Items Tables:** `items` (Sales), `purchase_items` (Purchase), `casting_materials` (Casting). Even if an item shares the identical name (e.g. "Brass Scrap"), **never link them by ID, foreign key, or name matching**.
+Sales is separate from the shared Purchase and Casting materials catalogue. Financial and session records retain their own fields and lifecycle.
+- **Item masters:** `items` remains Sales-only. `purchase_items` is the shared Materials catalogue. Casting uses active items with `casting_enabled` via `shared_material` relations. `casting_materials` retains legacy IDs for history. Casting lots use the canonical `material_item` ID. Keep recorded chitty labels and rates.
 - **Separate Party Tables:** `customers` (Sales) and `suppliers` (Purchase). **Never net balances** across customers and suppliers into a single combined figure.
 
 ### Rule 2: Dual Monetary Precision Standard
@@ -70,7 +70,7 @@ Sales, Purchase, and Casting are **completely independent data worlds**.
 5. **Granular Payment Kinds:** Outward payments support five exact kinds: `payment` (reduces what we owe), `paid_on_behalf` (transporter/labour paid for supplier; reduces what we owe), `settle_off` (penny write-off; reduces what we owe), `refund_received` (vendor refund to us; increases what we owe), and `bardan_advance` (credit consumed by FIFO within the bill's pool).
 6. **FY-Based Inward Numbers:** Inward numbers (`in_no`) follow an annual financial year sequence (e.g. `IN-2627-0001`) and are never reused. Cancelled bills retain their sequence number.
 7. **Internal-Only Benchmark:** Market premium vs vilaity and private notes are strictly internal management tools and are never printed or exported.
-8. **No Auto-Stock:** No automated inventory coupling between purchase scrap, casting output, and sales stock.
+8. **Casting stock:** Deduct only explicitly allocated lots on confirmed Casting sessions. Registered Purchase lots are independent of Sales stock.
 9. **Title Case Master Item Names:** Item names are normalized to Title Case and unique only within their own master tab.
 10. **Full-Page Chitty Inspection:** Viewing a purchase bill is always a dedicated full page (`/purchase-bills/$billId`), never a side drawer.
 
@@ -96,7 +96,7 @@ Sales, Purchase, and Casting are **completely independent data worlds**.
 
 ## 5. ⛔ Never Do This List
 
-1. **NEVER link items or parties across modules:** Sales, Purchase, and Casting do not share foreign keys or name-matching heuristics.
+1. **Keep Sales isolated:** Never share Sales items or parties with Purchase or Casting. Shared material IDs are only for Purchase, Casting, and Casting stock.
 2. **NEVER net customer and supplier balances:** Keep customer receivables and supplier payables strictly isolated.
 3. **NEVER use floats for Purchase calculations:** Always use integer grams, milli-rupees, and paise.
 4. **NEVER edit, rename, or reorder applied migrations in `pb_migrations/`:** Always create a new file with an increasing timestamp.

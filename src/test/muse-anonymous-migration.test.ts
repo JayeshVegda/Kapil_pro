@@ -15,6 +15,8 @@ const purchaseActionSchema = join(root, 'pb_migrations/1794640017_create_muse_pu
 const salesIdempotencySchema = join(root, 'pb_migrations/1794640018_muse_sales_draft_idempotency.js')
 const linkedDraftSchema = join(root, 'pb_migrations/1794640019_link_muse_party_drafts.js')
 const reviewSchema = join(root, 'pb_migrations/1794640020_muse_review_and_party_creation.js')
+const attachedReceipts = join(root, 'pb_migrations/1794640021_sales_attached_receipt_links.js')
+const readyOverridesMigration = join(root, 'pb_migrations/1794640022_casting_ready_cost_overrides.js')
 const temp = mkdtempSync(join(root, 'node_modules', '.kapil-muse-rules-'))
 const migrationsDir = join(temp, 'migrations')
 const dataDir = join(temp, 'data')
@@ -84,7 +86,9 @@ it.skipIf(!existsSync(binary))('accepts anonymous Muse draft before staged rules
       account.set('role', role)
       app.save(account)
     }
-    ${['bills', 'bill_items', 'payments', 'items', 'brass_rates', 'casting_sessions', 'casting_batches', 'casting_batch_inputs', 'casting_materials'].map(minimalCollection).join('\n    ')}
+    ${['bills', 'bill_items', 'items', 'brass_rates', 'casting_sessions', 'casting_batches', 'casting_batch_inputs', 'casting_materials'].map(minimalCollection).join('\n    ')}
+    const receiptFields = () => [{name: 'customer', type: 'text'}, {name: 'date', type: 'date'}, {name: 'amount', type: 'number'}, {name: 'mode', type: 'text'}, {name: 'note', type: 'text'}]
+    app.save(new Collection({name: 'payments', type: 'base', listRule: '', viewRule: '', createRule: '', fields: receiptFields()}))
     app.save(new Collection({name: 'app_settings', type: 'base', fields: [{name: 'purchase_enabled', type: 'bool'}]}))
     app.save(new Collection({name: 'purchase_audit_log', type: 'base', listRule: '', fields:
       ['collection', 'record_id', 'action', 'before_json', 'after_json', 'actor'].map(name => ({name, type: 'text'})),
@@ -105,6 +109,7 @@ it.skipIf(!existsSync(binary))('accepts anonymous Muse draft before staged rules
         {name: 'created_by', type: 'relation', collectionId: app.findCollectionByNameOrId('users').id, maxSelect: 1},
         {name: 'status', type: 'select', values: ['pending_review', 'approved', 'rejected'], maxSelect: 1},
         {name: converted, type: 'text'},
+        ...(name === 'payment_drafts' ? receiptFields() : []),
       ]}))
     }
     for (const name of ['bill_draft_items', 'bill_draft_payments']) {
@@ -140,6 +145,8 @@ it.skipIf(!existsSync(binary))('accepts anonymous Muse draft before staged rules
   copyFileSync(salesIdempotencySchema, join(migrationsDir, '1794640018_muse_sales_draft_idempotency.js'))
   copyFileSync(linkedDraftSchema, join(migrationsDir, '1794640019_link_muse_party_drafts.js'))
   copyFileSync(reviewSchema, join(migrationsDir, '1794640020_muse_review_and_party_creation.js'))
+  copyFileSync(attachedReceipts, join(migrationsDir, '1794640021_sales_attached_receipt_links.js'))
+  copyFileSync(readyOverridesMigration, join(migrationsDir, '1794640022_casting_ready_cost_overrides.js'))
   copyFileSync(castingSchemaMigration, join(migrationsDir, '1794640013_created_casting_session_drafts.js'))
   url = await startPocketBase(port)
   const after = await stage('anonymous-after')
@@ -228,6 +235,64 @@ it.skipIf(!existsSync(binary))('accepts anonymous Muse draft before staged rules
     }
   }
   const salesDraftPath = '/api/collections/bill_drafts/records'
+  const receiptPath = '/api/collections/payment_drafts/records'
+  const postedPath = '/api/collections/payments/records'
+  const postJSON = (path: string, body: object, token = operator.token) => fetch(url + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: token }, body: JSON.stringify(body),
+  })
+  const castingPath = '/api/collections/casting_sessions/records'
+  const castingOverrides = { brass: 800, baravo: 0, coal: 20.5 }
+  const castingRecord = await postJSON(castingPath, { ready_cost_overrides: castingOverrides })
+  expect(castingRecord.status).toBe(200)
+  const castingRow = await castingRecord.json() as { id: string; ready_cost_overrides: unknown }
+  expect(castingRow.ready_cost_overrides).toEqual(castingOverrides)
+  const castingFilter = new URLSearchParams({ filter: 'ready_cost_overrides != null', fields: 'id', perPage: '1', skipTotal: 'true' })
+  const castingFieldCheck = await fetch(url + castingPath + '?' + castingFilter, { headers: { Authorization: operator.token } })
+  expect(castingFieldCheck.status).toBe(200)
+  expect((await fetch(url + castingPath + '/' + castingRow.id, { method: 'DELETE', headers: { Authorization: operator.token } })).status).toBe(204)
+  const datedCredits = [
+    ['2026-10-27', 29500], ['2026-10-29', 14500], ['2026-10-29', 11500],
+    ['2026-11-03', 68600], ['2026-11-03', 14700], ['2026-11-03', 4800],
+  ].map(([date, amount]) => ({ date, amount, mode: 'Cash', customer: 'disposablecus01' }))
+  const standaloneResponse = await postJSON(receiptPath, { ...datedCredits[0], status: 'pending_review' }, muse.token)
+  expect(standaloneResponse.status).toBe(200)
+  const standalone = await standaloneResponse.json() as { id: string }
+  const attachedNote = 'Quick payment with bill 301/310'
+  expect((await postJSON(postedPath, { ...datedCredits[0], note: attachedNote })).status).toBe(400)
+  const testBill = await postJSON(salesDraftPath, { status: 'pending_review' }, muse.token)
+  expect(testBill.status).toBe(200)
+  const testBillId = (await testBill.json() as { id: string }).id
+  expect((await postJSON('/api/collections/bill_draft_payments/records', { draft: testBillId, standalone_draft: standalone.id }, muse.token)).status).toBe(200)
+  const secondStandalone = await postJSON(receiptPath, { ...datedCredits[1], status: 'pending_review' }, muse.token)
+  expect(secondStandalone.status).toBe(200)
+  const second = await secondStandalone.json() as { id: string }
+  expect((await postJSON('/api/collections/bill_draft_payments/records', { draft: testBillId, standalone_draft: second.id }, muse.token)).status).toBe(200)
+  const lookupLinks = async () => {
+    const query = new URLSearchParams({ fields: 'standalone_draft', filter: 'standalone_draft != "" && draft.status = "pending_review"' })
+    const response = await fetch(url + '/api/collections/bill_draft_payments/records?' + query, { headers: { Authorization: operator.token } })
+    expect(response.status).toBe(200)
+    return (await response.json() as { items: { standalone_draft: string }[] }).items.map((row) => row.standalone_draft)
+  }
+  expect(await lookupLinks()).toEqual(expect.arrayContaining([standalone.id, second.id]))
+  expect((await postJSON(postedPath, { ...datedCredits[0], standalone_draft: standalone.id, note: 'Receipt via Muse 2026-10-27' })).status).toBe(400)
+  const batch = await postJSON('/api/batch', { requests: [
+    { method: 'POST', url: '/api/collections/bills/records', body: { id: 'realdiarybill01' } },
+    ...datedCredits.map((credit, index) => ({ method: 'POST', url: postedPath, body: { ...credit, note: attachedNote,
+      ...(index === 0 ? { id: 'diaryreceipt001', standalone_draft: standalone.id } :
+        index === 1 ? { id: 'diaryreceipt002', standalone_draft: second.id } : {}) } })),
+    { method: 'PATCH', url: receiptPath + '/' + standalone.id, body: { status: 'approved', converted_payment: 'diaryreceipt001' } },
+    { method: 'PATCH', url: receiptPath + '/' + second.id, body: { status: 'approved', converted_payment: 'diaryreceipt002' } },
+    { method: 'PATCH', url: salesDraftPath + '/' + testBillId, body: { status: 'approved', converted_bill: 'realdiarybill01' } },
+  ] })
+  const savedBatch = await batch.json() as Array<{ body: { date: string; amount: number } }>
+  expect(batch.status, JSON.stringify(savedBatch)).toBe(200)
+  expect(savedBatch.slice(1, 7).map(({ body }) => [body.date.slice(0, 10), body.amount])).toEqual(datedCredits.map((row) => [row.date, row.amount]))
+  for (const [id, paymentId] of [[standalone.id, 'diaryreceipt001'], [second.id, 'diaryreceipt002']]) {
+    const response = await fetch(url + receiptPath + '/' + id, { headers: { Authorization: operator.token } })
+    expect(await response.json()).toMatchObject({ status: 'approved', converted_payment: paymentId })
+  }
+  expect(await lookupLinks()).toEqual([])
+  expect((await postJSON(postedPath, { ...datedCredits[0], note: 'Receipt via Muse 2026-10-27' })).status).toBe(400)
   const stageSalesDraft = (id: string, source?: string) => fetch(url + '/api/batch', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: muse.token },
     body: JSON.stringify({ requests: [

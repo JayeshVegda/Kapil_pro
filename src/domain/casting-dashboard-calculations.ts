@@ -68,7 +68,7 @@ export function aggregateCastingMaterials(
 
   for (const s of sessions) {
     for (const input of s.inputs ?? []) {
-      const name = (input.materialName ?? '').trim() || 'Unknown'
+      const name = (input.catalogName ?? input.materialName ?? '').trim() || 'Unknown'
       const qty = Math.max(0, Number(input.qty) || 0)
       const amount = Math.max(0, Number(input.amount) || qty * (Number(input.rate) || 0))
       const curr = map.get(name) ?? { qty: 0, amount: 0 }

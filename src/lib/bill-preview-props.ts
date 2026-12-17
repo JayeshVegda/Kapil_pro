@@ -35,7 +35,7 @@ export function buildBillPreviewProps(input: {
   gstRate: number
   currentBillTotal: number
   balance: BillPreviewBalanceContext | null
-  /** Same-day payments attached to this bill (quick payments / command payments). */
+  /** Payments attached to this bill, with their original dates. */
   quickPayments?: Array<{ id: string; date: string; amount: number }>
   totalQty: number
   totalBags: number
@@ -47,7 +47,7 @@ export function buildBillPreviewProps(input: {
     ...(balance?.credits ?? []).filter((entry) => entry.amount > 0),
     ...(input.quickPayments ?? []).filter((entry) => entry.amount > 0),
   ]
-  const periodCreditEntries = dedupeBillPreviewCredits(creditEntries)
+  const periodCreditEntries = dedupeBillPreviewCredits(creditEntries).sort((a, b) => a.date.localeCompare(b.date))
   const totalCredits = periodCreditEntries.reduce((sum, entry) => sum + entry.amount, 0)
   const subtotal = input.currentBillTotal + previousBalance
   return {

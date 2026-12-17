@@ -44,6 +44,7 @@ export type DraftPaymentInput = {
   mode?: string
   date?: string
   note?: string
+  standalone_draft?: string
 }
 
 export type DraftItemRow = {

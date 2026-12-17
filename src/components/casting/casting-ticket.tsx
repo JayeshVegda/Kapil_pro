@@ -1,5 +1,5 @@
 import type { CastingSessionWithInputs } from '@/domain/casting-types'
-import { calculateCastingReadyCost } from '@/domain/casting-calculations'
+import { castingTicketRates } from '@/domain/casting-calculations'
 import { formatFullDate } from '@/lib/date'
 import { formatInrInteger } from '@/lib/inr-format'
 
@@ -33,7 +33,7 @@ export function summarizeMaterials(session: CastingSessionWithInputs | null): Ca
 }
 
 export function formatKg(value: number) {
-  return `${(Number.isFinite(value) ? value : 0).toFixed(1)} kg`
+  return `${(Number.isFinite(value) ? value : 0).toFixed(3)} kg`
 }
 
 const moneyPerKg = (value: number) => `₹${value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -43,19 +43,42 @@ export function formatCastingWeekday(date: string) {
   return Number.isNaN(day.getTime()) ? '' : day.toLocaleDateString('en-IN', { weekday: 'long' })
 }
 
-export function CastingTicket({ session }: { session: CastingSessionWithInputs }) {
+function CastingSourceSummary({ session }: { session: CastingSessionWithInputs }) {
+  const tracked = session.inputs.filter((row) => row.stockSources !== undefined)
+  if (!tracked.length) return null
+  const entries = new Map<string, { material: string; label: string; rate: number; grams: number }>()
+  const unallocated = new Map<string, number>()
+  for (const row of tracked) {
+    let allocated = 0
+    for (const source of row.stockSources ?? []) {
+      const key = JSON.stringify([row.materialName, source.lotId, source.rateMilli, source.label])
+      const saved = entries.get(key) ?? { material: row.materialName, label: source.label, rate: source.rateMilli / 1000, grams: 0 }
+      saved.grams += source.grams
+      entries.set(key, saved)
+      allocated += source.grams
+    }
+    const missing = Math.max(0, Math.round(row.qty * 1000) - allocated)
+    if (missing) unallocated.set(row.materialName, (unallocated.get(row.materialName) ?? 0) + missing)
+  }
+  return <section className="rounded-lg border border-border px-3 py-2 text-xs">
+    <h3 className="mb-1 text-sm font-semibold">Material sources</h3>
+    {[...entries].map(([key, row]) => <div className="flex flex-wrap justify-between gap-x-3 py-0.5" key={key}>
+      <span>{row.material} · {row.label}</span><span className="tabular-nums">{formatKg(row.grams / 1000)} · {moneyPerKg(row.rate)}/kg source rate</span>
+    </div>)}
+    {[...unallocated].map(([material, grams]) => <p className="py-0.5 font-medium text-amber-800" key={material}>{material} · {formatKg(grams / 1000)} needs allocation</p>)}
+  </section>
+}
+
+export function CastingTicket({ session, printable = false }: { session: CastingSessionWithInputs; printable?: boolean }) {
   const materials = summarizeMaterials(session)
-  const brass = materials.filter((material) => material.name.toLowerCase() === 'brass')
-  const brassKg = brass.reduce((sum, material) => sum + material.qty, 0)
-  const brassRate = brassKg > 0 ? brass.reduce((sum, material) => sum + material.amount, 0) / brassKg : 0
-  const ready = calculateCastingReadyCost(session.metalCostPerKg, brassRate, session.coalCostPerKg, session.workerCostPerKg)
+  const { brassKg, brassRate, overrides, legacy, ready, differsFromLegacy, matchesBrass, baravo, finalCost } = castingTicketRates(session)
 
   return (
-    <article aria-label="Casting chitti" className="mx-auto w-full min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm sm:p-6 print:space-y-2 print:border-0 print:p-0 print:shadow-none">
+    <article aria-label="Casting chitti" className={`${printable ? 'print-chitty' : ''} mx-auto w-full min-w-0 max-w-2xl space-y-3 rounded-xl border border-border bg-white p-4 text-slate-900 shadow-sm sm:p-5 print:space-y-2 print:border-0 print:p-0 print:shadow-none`}>
       <header className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 print:bg-white">
         <div>
           <p className="text-xs font-semibold text-slate-600">Kapil Products</p>
-          <h2 className="mt-0.5 text-xl font-semibold text-slate-950">Kapil Product Casting</h2>
+          <h2 className="mt-0.5 text-xl font-semibold text-slate-950">Casting Chitty</h2>
         </div>
         <div className="sm:text-right">
           <p className="text-sm font-semibold tabular-nums">{formatFullDate(session.date)}</p>
@@ -63,11 +86,13 @@ export function CastingTicket({ session }: { session: CastingSessionWithInputs }
         </div>
       </header>
 
+      {session.voided && <p className="text-xs font-semibold text-destructive">Voided · {session.voidReason}</p>}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 print:grid-cols-4">
         <ChittyFact label="Batches" value={String(session.unit)} />
-        <ChittyFact label="Metal in" value={formatKg(session.totalInputKg)} />
-        <ChittyFact label="Metal out" value={formatKg(session.totalWireOut)} />
-        <ChittyFact label="Wastage" value={formatKg(session.totalMel)} />
+        <ChittyFact label="Recorded metal in" value={formatKg(session.totalInputKg)} />
+        <ChittyFact label="Wire out" value={formatKg(session.totalWireOut)} />
+        <ChittyFact label="Mel" value={formatKg(session.totalMel)} />
+        {session.cholIn > 0 && <ChittyFact label="Chol in" value={formatKg(session.cholIn)} />}
       </div>
 
       <section className="rounded-lg border border-slate-200">
@@ -101,15 +126,25 @@ export function CastingTicket({ session }: { session: CastingSessionWithInputs }
           ))}
         </ul>
         {materials.length === 0 && <p className="px-3 py-2 text-xs text-slate-500">No materials recorded.</p>}
-        <div className="flex justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold"><span>Total material cost</span><span className="tabular-nums">{formatInrInteger(session.totalInputCost)}</span></div>
+        <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold">
+          <span>Total material cost</span>
+          <span className="text-slate-600">{`Avg rate ${session.totalInputKg > 0 ? moneyPerKg(session.totalInputCost / session.totalInputKg) + '/kg' : '—'}`}</span>
+          <span className="tabular-nums">{formatInrInteger(session.totalInputCost)}</span>
+        </div>
       </section>
+
+      <CastingSourceSummary session={session} />
 
       <section className="rounded-lg border border-slate-200 px-3 py-2.5">
         <h3 className="mb-1 text-sm font-semibold">Cost per kg</h3>
         <dl className="divide-y divide-slate-100 text-xs">
-          <ChittyLine label="Metal/kg" value={moneyPerKg(session.metalCostPerKg)} />
-          <ChittyLine label={brassKg > 0 ? `Baravo · Chitti Brass ${moneyPerKg(brassRate)}/kg × 7% × 2` : 'Baravo · No Brass line on chitti'} value={moneyPerKg(ready.baravoCostPerKg * 2)} />
-          <ChittyLine label="Coal × 2 + worker × 2" value={moneyPerKg((session.coalCostPerKg + session.workerCostPerKg) * 2)} />
+          <ChittyLine label={overrides.metal === undefined ? 'A. Metal/kg' : 'A. Metal/kg · Manual'} value={moneyPerKg(ready.metal)} />
+          <ChittyLine label={matchesBrass ? `B. Baravo · Chitty Brass ${moneyPerKg(brassRate)}/kg × 7% × 2` : differsFromLegacy ? 'B. Difference to saved ready cost' : legacy ? 'B. Baravo · Metal × 7.5% × 2' : overrides.baravo !== undefined ? 'B. Baravo · Manual'
+            : overrides.brass !== undefined ? `B. Baravo · Manual brass ${moneyPerKg(ready.brass)}/kg × 7% × 2`
+              : brassKg > 0 ? `B. Baravo · Chitty Brass ${moneyPerKg(brassRate)}/kg × 7% × 2` : 'B. Baravo · No Brass line'} value={moneyPerKg(baravo)} />
+          {overrides.baravo !== undefined && overrides.brass !== undefined && <ChittyLine label="Brass/kg · Manual reference" value={moneyPerKg(ready.brass)} />}
+          <ChittyLine label={overrides.coal === undefined ? `Coal ${moneyPerKg(session.coalCostPerKg)}/kg × 2` : 'Coal · Manual contribution'} value={moneyPerKg(ready.coal)} />
+          <ChittyLine label={overrides.worker === undefined ? `Labour ${moneyPerKg(session.workerCostPerKg)}/kg × 2` : 'Labour · Manual contribution'} value={moneyPerKg(ready.worker)} />
         </dl>
       </section>
 
@@ -121,10 +156,10 @@ export function CastingTicket({ session }: { session: CastingSessionWithInputs }
       <section className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 print:bg-white">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3 className="text-sm font-semibold text-emerald-950">Final ready cost</h3>
-          <strong className="text-xl tabular-nums text-emerald-950">{moneyPerKg(ready.finalProductCostPerKg)}<span className="text-xs font-medium"> / kg</span></strong>
+          <strong className="text-xl tabular-nums text-emerald-950">{moneyPerKg(finalCost)}<span className="text-xs font-medium"> / kg</span></strong>
         </div>
-        {session.costFormulaVersion === 1 && (
-          <p className="mt-1 text-xs text-slate-600">Recalculated above. Original saved cost {moneyPerKg(session.finalProductCostPerKg)}/kg · 7.5% of metal rate × 2</p>
+        {legacy && (
+          <p className="mt-1 text-xs text-slate-600">{matchesBrass ? 'Saved ready cost uses the chitty brass rate.' : differsFromLegacy ? 'Saved ready cost retained.' : 'Saved under the original Casting formula.'}</p>
         )}
       </section>
     </article>

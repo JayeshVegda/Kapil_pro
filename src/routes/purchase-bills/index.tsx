@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Edit3,
   Package,
+  Printer,
   Search,
   Trash2,
   X,
@@ -14,8 +15,9 @@ import { LogsPager, defaultLogFromDate, useLogsPager } from '@/components/loggin
 import { z } from 'zod'
 import { PurchasesShell } from '@/components/suppliers/purchases-shell'
 import { BillChitty } from '@/components/suppliers/bill-chitty'
+import { PurchaseChittyPrintDialog } from '@/components/suppliers/purchase-chitty-print-dialog'
 import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-bill-presentation'
-import { AddBardanModal, CancelBillModal } from '@/components/suppliers/bill-modals'
+import { ManageBardanModal, CancelBillModal } from '@/components/suppliers/bill-modals'
 import { PurchaseBillEditDialog } from '@/components/suppliers/purchase-bill-editor'
 import { itemsSummary } from '@/components/suppliers/purchase-bills-table'
 import { SearchableCombobox } from '@/components/ui/searchable-combobox'
@@ -44,7 +46,7 @@ export const Route = createFileRoute('/purchase-bills/')({
 
 type PoolFilter = 'all' | 'kacha' | 'gst'
 type TabKey = 'all' | 'open' | 'partial' | 'nil' | 'cancelled' | 'bardan'
-type ModalKind = null | 'cancelBill' | 'bardan'
+type ModalKind = null | 'cancelBill' | 'bardan' | 'print'
 type PayKindFilter = 'payment' | 'paid_on_behalf' | 'settle_off' | 'refund_received' | 'bardan_advance'
 
 const PAY_KIND_OPTIONS: Array<[PayKindFilter, string]> = [
@@ -636,7 +638,8 @@ function PurchaseBillsPage() {
                       tone="blue"
                       onClick={() => setEditingBill({ id: selected.id, inNo: selected.inNo })}
                     />
-                    {!selected.cancelled && <ActionButton label="Add Bardan" icon={<Package size={12} />} onClick={() => setModal('bardan')} />}
+                    <ActionButton label="Bardan" icon={<Package size={12} />} onClick={() => setModal('bardan')} />
+                    <ActionButton label="Print" icon={<Printer size={12} />} disabled={!chittyData.supplierName.trim() || detailQuery.isFetching || bundleQuery.isFetching || detailQuery.isError || bundleQuery.isError} onClick={() => setModal('print')} />
                     {!selected.cancelled && (
                       <ActionButton
                         label="Void"
@@ -683,7 +686,8 @@ function PurchaseBillsPage() {
       </>}
 
       {/* Modals */}
-      {modal === 'bardan' && selected && <AddBardanModal key={selected.id} billId={selected.id} onClose={() => setModal(null)} />}
+      {modal === 'print' && chittyData && <PurchaseChittyPrintDialog key={chittyData.inNo} data={chittyData} onClose={() => setModal(null)} />}
+      {modal === 'bardan' && selected && <ManageBardanModal key={selected.id} billId={selected.id} onClose={() => setModal(null)} />}
       {modal === 'cancelBill' && selected && (
         <CancelBillModal
           billId={selected.id}

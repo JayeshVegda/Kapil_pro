@@ -256,4 +256,15 @@ describe('loadPaymentDraftPage / countPendingPaymentDrafts', () => {
     expect(count).toBe(3)
     expect(String(draftCollection.getList.mock.calls[0][2].filter)).toContain('status != "approved"')
   })
+
+  it('excludes linked pending receipts from the queue and count, without hiding their approved history', async () => {
+    const linkedToPendingBills = ['0e7057302bd6e2f', '0d3b98310a18ce2']
+    await loadPaymentDraftPage({ page: 1, perPage: 25, status: 'all', linkedToPendingBills })
+    expect(draftCollection.getList.mock.calls[0][2].filter).toContain('status != "pending_review" ||')
+    expect(draftCollection.getList.mock.calls[0][2].filter).toContain('id != "0e7057302bd6e2f" && id != "0d3b98310a18ce2"')
+    await countPendingPaymentDrafts(linkedToPendingBills)
+    expect(draftCollection.getList.mock.calls[1][2].filter).toContain('id != "0e7057302bd6e2f"')
+    await loadPaymentDraftPage({ page: 1, perPage: 25, status: 'approved', linkedToPendingBills })
+    expect(draftCollection.getList.mock.calls[2][2].filter).not.toContain('0e7057302bd6e2f')
+  })
 })

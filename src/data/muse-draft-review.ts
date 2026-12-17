@@ -1,6 +1,6 @@
 import { pb } from './pocketbase'
 import { loadPendingBillDraftForReview } from './bill-drafts'
-import { getCustomerBookSelection, getNextBillNoForBook, saveBillWithItems } from './bills'
+import { getCustomerBookSelection, getNextBillNoForBook, loadSalesBillReceiptConflicts, saveBillWithItems } from './bills'
 import { loadCustomerAutoBalanceContext } from './customer-balance'
 import { loadCustomerPaymentLedger } from './payments'
 import { loadPurchaseBillDraft } from './purchase-bill-drafts'
@@ -36,7 +36,7 @@ const tables = {
 } as const
 export type ReviewSource = keyof typeof tables
 type Info = { party: string; date: string; amount: string; details?: string[] }
-type Review = { info: Info; raw: string; fingerprint: string; commit: (values?: OpeningBalanceValues) => Promise<unknown>; opening?: OpeningBalanceValues } & (
+type Review = { info: Info; raw: string; fingerprint: string; commit: (values?: OpeningBalanceValues) => Promise<unknown>; opening?: OpeningBalanceValues; blocked?: string[]; attachedReceiptCount?: number } & (
   { view: 'sales-bill'; preview: ReturnType<typeof buildBillPreviewProps> } |
   { view: 'purchase-bill'; preview: BillChittyData } |
   { view: 'casting'; preview: CastingSessionWithInputs } |
@@ -105,13 +105,21 @@ export async function prepareMuseDraftReview(source: ReviewSource, id: string): 
       gstAmount: Number(d.gst_amount ?? 0), lrList: (d.lr_no ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     }
     const totals = calculateBillTotals({ ...input, gstAmountOverride: input.gstAmount })
-    const balance = isNew ? null : await loadCustomerAutoBalanceContext(customerId, input.date)
+    const [balance, receiptConflicts] = isNew ? [null, []] as const : await Promise.all([
+      loadCustomerAutoBalanceContext(customerId, input.date),
+      loadSalesBillReceiptConflicts(customerId, d.payments, `${bookNo}/${billNo}`),
+    ])
+    const blocked = receiptConflicts.map((conflict) => `${conflict.date} · ${rs.format(conflict.amount)}: ${conflict.postedPaymentIds.length
+      ? 'a matching receipt is already posted. Remove the duplicate from this draft before saving.'
+      : conflict.invalidLink ? 'the linked standalone receipt changed or was processed.'
+        : 'a possible standalone duplicate is pending. Confirm and link it, or reject that draft if it is a duplicate.'}`)
+    if (d.payments.some((payment) => payment.date > input.date)) blocked.push('An attached receipt is dated after the bill. Load the draft to fix it.')
     const rows = items.map((x) => ({ ...x, bags: calculateBillingLineBags({ qty: x.qty, item: x }), amount: calculateLineAmount(x), unit: getBillingUnit(x) }))
-    return evidence('sales-bill', d.raw_text ?? '', { party: customerName, date: input.date, amount: rs.format(totals.grandTotal) }, input,
+    return { ...evidence('sales-bill', d.raw_text ?? '', { party: customerName, date: input.date, amount: rs.format(totals.grandTotal) }, { input, blocked },
       () => saveBillWithItems(input), buildBillPreviewProps({
         ...input, gstAmount: totals.gstAmount, currentBillTotal: totals.grandTotal, balance, itemRows: rows, totalQty: totals.totalQty,
         totalBags: rows.reduce((sum, row) => sum + row.bags, 0), quickPayments: d.payments.map((p, i) => ({ ...p, id: `draft-${i}` })),
-      }))
+      })), blocked, attachedReceiptCount: d.payments.filter((payment) => payment.amount > 0).length }
   }
   if (source === 'sales-payment') {
     const raw = await pb.collection('payment_drafts').getOne<PaymentDraftRecordInput>(id)
@@ -230,11 +238,19 @@ export async function prepareMuseDraftReview(source: ReviewSource, id: string): 
   })
   const gstRateBp = p.tax_mode === 'none' ? 0 : p.gst_rate_bp ?? 1800
   const bardan = (p.bardan ?? []).map((row) => ({
-    bardanG: row.bardan_g, rateLineIndex: row.rate_line_index, rateMilli: row.rate_milli, method: row.method,
+    bardanG: row.bardan_g, bagCount: row.bag_count, rateLineIndex: row.rate_line_index, rateMilli: row.rate_milli, method: row.method,
     creditPaise: row.credit_paise ?? (row.method === 'deduct' ? calculateDraftLinePaise(row.bardan_g, row.rate_milli) : 0),
     cashAmountPaise: row.cash_amount_paise ?? 0, date: row.date || p.date, note: row.note ?? '',
     itemName: row.rate_line_index === undefined ? undefined : lines[row.rate_line_index]?.itemName,
   }))
+  const counts = new Map<number, number>()
+  for (const entry of bardan) {
+    if (entry.rateLineIndex === undefined) throw new Error('Load the bill to assign Bardan to the correct item.')
+    const received = purchaseReceiptBagCount(lines[entry.rateLineIndex]?.receiptMemo)
+    const settled = (counts.get(entry.rateLineIndex) ?? 0) + (entry.bagCount ?? 0)
+    if (received && (!entry.bagCount || settled > received)) throw new Error('Load the bill to confirm the actual bags settled.')
+    counts.set(entry.rateLineIndex, settled)
+  }
   if (bardan.some((b) => b.method === 'advance')) throw new Error('Load the bill to review a bardan advance before saving.')
   const adjustments = (p.adjustments ?? []).map((a) => ({ type: a.type, amountPaise: a.amount_paise, note: a.note }))
   const payment = p.payment ? { amountPaise: p.payment.amount_paise, date: p.date, mode: p.payment.mode, note: p.payment.note, reference: p.payment.reference } : undefined

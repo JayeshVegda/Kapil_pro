@@ -37,10 +37,14 @@ function generateRecordId(): string {
  * Loads one page of payment drafts with server-side status/search filtering.
  * Charges go through savePaymentFromDraft; this loader is read-only.
  */
-export async function loadPaymentDraftPage({ page, perPage, status, search }: { page: number; perPage: number; status: PaymentDraftStatusFilter; search?: string }): Promise<PaymentDraftPage> {
+export async function loadPaymentDraftPage({ page, perPage, status, search, linkedToPendingBills = [] }: {
+  page: number; perPage: number; status: PaymentDraftStatusFilter; search?: string; linkedToPendingBills?: readonly string[]
+}): Promise<PaymentDraftPage> {
   const filters: string[] = []
   const statusPart = statusFilter(status)
   if (statusPart) filters.push(`(${statusPart})`)
+  const linkedFilter = excludeLinkedPendingReceipts(linkedToPendingBills)
+  if (linkedFilter && (status === 'pending' || status === 'all')) filters.push(linkedFilter)
 
   const trimmed = (search ?? '').trim()
   if (trimmed) {
@@ -65,9 +69,14 @@ export async function loadPaymentDraftPage({ page, perPage, status, search }: { 
 }
 
 /** Pending count for the payments tab badge inside the drafts page. */
-export async function countPendingPaymentDrafts(): Promise<number> {
+function excludeLinkedPendingReceipts(ids: readonly string[]) {
+  const match = ids.filter((id) => /^[a-z0-9]{15}$/.test(id)).map((id) => `id != "${id}"`).join(' && ')
+  return match ? `(status != "pending_review" || (${match}))` : ''
+}
+
+export async function countPendingPaymentDrafts(linkedToPendingBills: readonly string[] = []): Promise<number> {
   const res = await pb.collection('payment_drafts').getList(1, 1, {
-    filter: '(status != "approved" && status != "rejected")',
+    filter: ['(status != "approved" && status != "rejected")', excludeLinkedPendingReceipts(linkedToPendingBills)].filter(Boolean).join(' && '),
     fields: 'id',
   })
   return res.totalItems
@@ -126,6 +135,7 @@ export async function savePaymentFromDraft(input: {
 
     batch.collection('payments').create({
       id: paymentId,
+      standalone_draft: input.draftId,
       customer: input.customerId,
       customer_name: input.customerName,
       date: input.date,

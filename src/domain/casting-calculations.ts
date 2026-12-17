@@ -1,5 +1,8 @@
+import type { CastingStockSource } from './casting-stock'
+
 export type CastingInputRow = {
   materialId?: string
+  stockSources?: CastingStockSource[]
   materialName: string
   qty: number
   rate: number
@@ -49,6 +52,42 @@ type CastingCostParams = {
   coalKg?: number
   coalRate?: number
   workerSalary?: number
+  readyCostOverrides?: CastingReadyOverrides
+}
+
+export const castingReadyKeys = ['metal', 'brass', 'baravo', 'coal', 'worker'] as const
+export type CastingReadyKey = typeof castingReadyKeys[number]
+export type CastingReadyOverrides = Partial<Record<CastingReadyKey, number>>
+
+/** Fallback is a preview hint while today has no wire weight, not a recorded expense. */
+export function castingOverheadPreview(currentPerKg: number, wireKg: number, lastPerKg?: number, explicitZero = false) {
+  if (explicitZero || wireKg > 0) return { rate: currentPerKg, fromLast: false }
+  if (lastPerKg !== undefined && Number.isFinite(lastPerKg) && lastPerKg > 0) return { rate: lastPerKg, fromLast: true }
+  return { rate: undefined, fromLast: false }
+}
+
+export function normalizeCastingReadyOverrides(value: unknown): CastingReadyOverrides {
+  if (!value || typeof value !== 'object') return {}
+  const raw = value as Record<string, unknown>
+  const values: CastingReadyOverrides = {}
+  for (const key of castingReadyKeys) {
+    const n = raw[key]
+    if (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1_000_000_000) values[key] = n
+  }
+  return values
+}
+
+/** Baravo, coal and worker are displayed and entered as already doubled contributions. */
+export function calculateCastingReadyEstimate(
+  actual: { metalCostPerKg: number; brassRatePerKg: number; coalCostPerKg: number; workerCostPerKg: number },
+  overrides: CastingReadyOverrides = {},
+) {
+  const metal = overrides.metal ?? actual.metalCostPerKg
+  const brass = overrides.brass ?? actual.brassRatePerKg
+  const baravo = overrides.baravo ?? brass * 0.07 * 2
+  const coal = overrides.coal ?? actual.coalCostPerKg * 2
+  const worker = overrides.worker ?? actual.workerCostPerKg * 2
+  return { metal, brass, baravo, coal, worker, finalProductCostPerKg: metal + baravo + coal + worker }
 }
 
 function safeNumber(value: unknown) {
@@ -100,6 +139,10 @@ export function calculateCastingCost(input: CastingInputRow[] | CastingCostParam
   const finalCastingCostPerKg = metalCostPerKg + coalCostPerKg + workerCostPerKg
   const formulaVersion = Array.isArray(input) ? 2 : input.formulaVersion ?? 2
   const readyCost = calculateCastingReadyCost(metalCostPerKg, brassRatePerKg, coalCostPerKg, workerCostPerKg, formulaVersion)
+  const overrides = Array.isArray(input) ? {} : normalizeCastingReadyOverrides(input.readyCostOverrides)
+  const readyFinal = Object.keys(overrides).length
+    ? calculateCastingReadyEstimate({ metalCostPerKg, brassRatePerKg, coalCostPerKg, workerCostPerKg }, overrides).finalProductCostPerKg
+    : readyCost.finalProductCostPerKg
 
   return {
     totalInputKg,
@@ -114,6 +157,7 @@ export function calculateCastingCost(input: CastingInputRow[] | CastingCostParam
     finalCastingCostPerKg,
     brassRatePerKg,
     ...readyCost,
+    finalProductCostPerKg: readyFinal,
     costPerKg: finalCastingCostPerKg || metalCostPerKg,
     perMaterial,
   }
@@ -229,3 +273,23 @@ export function findBestWorstCastingSessions<T extends { costPerKg: number }>(
   }
 }
 
+
+/** Resolve the exact rate breakdown shown on both current and historical chitties. */
+export function castingTicketRates(session: import('./casting-types').CastingSessionWithInputs) {
+  const brass = session.inputs.filter((material) => material.materialName.trim().toLowerCase() === 'brass')
+  const brassKg = brass.reduce((sum, material) => sum + material.qty, 0)
+  const brassRate = brassKg > 0 ? brass.reduce((sum, material) => sum + material.amount, 0) / brassKg : 0
+  const overrides = normalizeCastingReadyOverrides(session.readyCostOverrides)
+  const hasOverrides = Object.keys(overrides).length > 0
+  const legacy = session.costFormulaVersion === 1 && !hasOverrides
+  const ready = calculateCastingReadyEstimate({ ...session, brassRatePerKg: brassRate }, overrides)
+  const legacyBaravo = session.metalCostPerKg * 0.075 * 2
+  const savedCost = session.finalProductCostPerKg
+  const savedBaravo = savedCost - ready.metal - ready.coal - ready.worker
+  const differsFromLegacy = legacy && savedCost > 0 && Math.abs(savedBaravo - legacyBaravo) >= 0.01
+  const matchesBrass = differsFromLegacy && brassKg > 0 && Math.abs(savedBaravo - ready.baravo) < 0.01
+  const baravo = legacy ? (differsFromLegacy ? savedBaravo : legacyBaravo) : ready.baravo
+  const finalCost = legacy ? savedCost || ready.metal + baravo + ready.coal + ready.worker : ready.finalProductCostPerKg
+  const usesBrassFormula = matchesBrass || (!legacy && overrides.baravo === undefined)
+  return { brassKg, brassRate, overrides, legacy, ready, differsFromLegacy, matchesBrass, baravo, finalCost, usesBrassFormula }
+}

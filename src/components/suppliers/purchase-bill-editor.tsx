@@ -27,7 +27,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Panel } from '@/components/ui/panel'
 import { PaymentAmountInput } from '@/components/ui/payment-amount-input'
 import { SearchableCombobox } from '@/components/ui/searchable-combobox'
-import { BillChitty, formatChittyRate, type BillChittyData } from '@/components/suppliers/bill-chitty'
+import { BillChitty, formatChittyRate, getChittyMaterialRows, type BillChittyData } from '@/components/suppliers/bill-chitty'
 import { hasPurchasePaymentNote, purchaseChittyAdvance, purchaseChittyCreditLabel } from '@/components/suppliers/purchase-bill-presentation'
 import {
   bundleToSettlementInput,
@@ -87,6 +87,7 @@ type AdjustmentFormItem = {
 
 type DraftBardanFormItem = {
   id: string
+  bagCountText?: string
   weightKgStr: string
   rateRupeesStr: string
   rateLineIndex?: number
@@ -492,7 +493,6 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
   const todayIso = useMemo(() => getLocalIsoDate(), [])
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false)
   const [adjustedOpen, setAdjustedOpen] = useState(false)
-  const [bardanOpen, setBardanOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false)
@@ -590,6 +590,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     setAdjustments(mappedAdjustments)
     const mappedBardan: DraftBardanFormItem[] = (p.bardan ?? []).map((b) => ({
       id: generateLineId(), weightKgStr: gramsToKgText(b.bardan_g), rateRupeesStr: milliToRateText(b.rate_milli),
+      bagCountText: b.bag_count == null ? undefined : String(b.bag_count),
       rateLineIndex: b.rate_line_index, method: b.method,
       creditRupeesStr: b.credit_paise == null ? '' : paiseToRupeesText(b.credit_paise),
       cashRupeesStr: b.cash_amount_paise == null ? '' : paiseToRupeesText(b.cash_amount_paise),
@@ -788,15 +789,25 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
   const parsedDraftBardan = useMemo(() => {
     try {
       const manualLines = new Set<string>()
+      const settledByLine = new Map<string, number>()
+      const deductedByLine = new Map<string, { weightG: number; creditPaise: number }>()
       return draftBardan.map((b, index) => {
         const bardanG = parsePurchaseDecimal(b.weightKgStr, 3, `Bardan ${index + 1} weight`)
         const target = draftId
           ? b.rateLineIndex === undefined ? undefined : parsedLines[b.rateLineIndex]
           : parsedLines.find((line) => line.id === b.rateLineKey)
+        if (!target) throw new Error('Choose the item for each Bardan settlement.')
         const rateMilli = draftId ? parsePurchaseDecimal(b.rateRupeesStr, 3, `Bardan ${index + 1} rate`) : target?.rateMilli ?? 0
         const creditPaise = b.creditRupeesStr.trim() ? parsePurchaseDecimal(b.creditRupeesStr, 2, `Bardan ${index + 1} credit`) :
           b.method === 'deduct' ? calculateDraftLinePaise(bardanG, rateMilli) : 0
         const cashAmountPaise = b.cashRupeesStr.trim() ? parsePurchaseDecimal(b.cashRupeesStr, 2, `Bardan ${index + 1} cash`) : 0
+        if (b.method === 'deduct') {
+          const previous = deductedByLine.get(target.id)
+          const weightG = (previous?.weightG ?? 0) + bardanG
+          const totalCredit = (previous?.creditPaise ?? 0) + creditPaise
+          if (weightG > target.weightG || totalCredit > target.amountPaise) throw new Error('Bardan deduction exceeds the item weight or amount.')
+          deductedByLine.set(target.id, { weightG, creditPaise: totalCredit })
+        }
         if (bardanG <= 0 || (!draftId && rateMilli <= 0)) throw new Error('Enter bardan weight and choose a bill line with a rate.')
         if (!draftId && target) {
           if (manualLines.has(target.id)) throw new Error('Use one bardan entry per bill line.')
@@ -804,7 +815,13 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
         }
         const rateLineIndex = target ? parsedLines.filter((line) => line.itemName.trim() && line.weightG > 0 && line.rateMilli > 0).indexOf(target) : undefined
         if (rateLineIndex === -1) throw new Error('Complete the line used for the bardan rate.')
-        return { bardanG, bagCount: !draftId && target ? purchaseReceiptBagCount(target.bardanStr) || undefined : undefined, rateMilli, rateLineIndex, method: b.method, creditPaise, cashAmountPaise, date: draftId ? b.date : date, note: b.note }
+        const received = purchaseReceiptBagCount(target?.bardanStr)
+        const alreadySettled = target ? settledByLine.get(target.id) ?? 0 : 0
+        const bagCount = b.bagCountText?.trim() ? purchaseReceiptBagCount(b.bagCountText) : draftId ? 0 : received
+        if ((b.bagCountText?.trim() && !bagCount) || (bagCount && !target) ||
+            (received && (!bagCount || bagCount + alreadySettled > received))) throw new Error('Enter the actual bag count for the selected item.')
+        if (target) settledByLine.set(target.id, alreadySettled + bagCount)
+        return { bardanG, bagCount: bagCount || undefined, rateMilli, rateLineIndex, method: b.method, creditPaise, cashAmountPaise, date: draftId ? b.date : date, note: b.note }
       })
     } catch { return null }
   }, [draftBardan, parsedLines, date, draftId])
@@ -897,6 +914,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     bagsAtReceiptKg: Number.isFinite(memoBagsKg) && memoBagsKg > 0 ? Number(memoBagsKg.toFixed(3)) : null,
     vehicleNo: vehicleNo.trim(),
     lines: parsedLines.filter((line) => line.itemName.trim() && line.weightG > 0).map((line) => ({
+      id: line.id, settlementLineIndex: parsedLines.filter((row) => row.itemName.trim() && row.weightG > 0 && row.rateMilli > 0).indexOf(line),
       itemName: line.itemName, weightG: line.weightG, rateMilli: line.rateMilli, amountPaise: line.amountPaise,
       bardanText: purchaseReceiptMemoText(line.bardanStr) || undefined,
     })),
@@ -923,9 +941,19 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
   const removeLine = (id: string) => {
     if (lines.length === 1) return
     setLines((prev) => prev.filter((l) => l.id !== id))
+    if (!editBillId && !draftId) setDraftBardan((rows) => rows.filter((row) => row.rateLineKey !== id))
   }
   const updateLine = (id: string, patch: Partial<LineFormItem>) => {
     setLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
+  }
+
+  const changeLineDeduction = (lineId: string, weightKgStr: string) => {
+    setDraftBardan((rows) => {
+      const existing = rows.find((row) => row.rateLineKey === lineId && row.method === 'deduct')
+      if (!weightKgStr.trim()) return rows.filter((row) => row.id !== existing?.id)
+      if (existing) return rows.map((row) => row.id === existing.id ? { ...row, weightKgStr } : row)
+      return [...rows, { id: generateLineId(), rateLineKey: lineId, weightKgStr, rateRupeesStr: '', method: 'deduct', creditRupeesStr: '', cashRupeesStr: '', date, note: '' }]
+    })
   }
 
   const handleItemSelect = (lineId: string, item: { id: string; name: string }) => {
@@ -1123,6 +1151,55 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [handleKeyDown])
 
+  const materialRows = getChittyMaterialRows(billChittyData)
+  const materialByLine = new Map(materialRows.lines.map((line) => [line.id, line]))
+  const showBardanWeights = materialRows.showBardanColumns || lines.some((line) => purchaseReceiptBagCount(line.bardanStr) > 0)
+    || (!editBillId && draftBardan.some((entry) => Boolean(entry.rateLineKey || entry.rateLineIndex !== undefined)))
+  const showInlineDeductions = !editBillId && !draftId
+  function renderBardanLess(lineId: string, index: number, weightG: number, lessG = 0, compact = false) {
+    const entry = draftBardan.find((row) => row.rateLineKey === lineId && row.method === 'deduct')
+    if (!showInlineDeductions) return lessG ? gramsToKgText(lessG) : '—'
+    return <input
+      id={`bardan-less-${compact ? 'mob-' : ''}${lineId}`}
+      type="text"
+      inputMode="decimal"
+      placeholder="0.000"
+      aria-label={`B Less for row ${index + 1}`}
+      title="Bardan weight to subtract"
+      disabled={weightG <= 0}
+      value={entry?.weightKgStr ?? ''}
+      onChange={(event) => changeLineDeduction(lineId, event.target.value)}
+      onBlur={(event) => {
+        if (/^0+(?:\.0+)?$/.test(event.target.value.trim())) changeLineDeduction(lineId, '')
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.shiftKey) return
+        event.preventDefault()
+        document.getElementById(`rate-${compact ? 'mob-' : ''}${lineId}`)?.focus()
+      }}
+      className={`${inputClass} w-full px-2 text-right font-mono tabular-nums`}
+    />
+  }
+  function renderBagsSettled(line: LineFormItem, index: number) {
+    if (!showInlineDeductions) return null
+    const received = purchaseReceiptBagCount(line.bardanStr)
+    const entry = draftBardan.find((row) => row.rateLineKey === line.id && row.method === 'deduct')
+    if (!entry || received <= 1) return null
+    return <label className="mt-1 block text-xs text-muted-foreground">
+      Bags settled
+      <input
+        aria-label={`Bags settled for row ${index + 1}`}
+        inputMode="numeric"
+        className={`${inputClass} mt-1 w-full px-2 text-right tabular-nums`}
+        value={entry.bagCountText ?? String(received)}
+        onChange={(event) => {
+          const bagCountText = event.target.value
+          setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, bagCountText } : row))
+        }}
+      />
+    </label>
+  }
+  const totalBardanLessG = materialRows.lines.reduce((sum, line) => sum + line.lessG, 0)
   const totalWeightG = parsedLines.reduce((sum, line) => sum + line.weightG, 0)
   const totalWeightText = gramsToKgText(totalWeightG)
   const detailsHoldCount = (supplierBillNo.trim() ? 1 : 0) + (vehicleNo.trim() ? 1 : 0) + (bagsAtReceiptStr.trim() !== '' ? 1 : 0) + (pool === 'gst' ? 2 : 0)
@@ -1332,6 +1409,11 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
               </button>
             </div>
 
+            {itemsQuery.isError && <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
+              Materials could not load.
+              <button type="button" className={buttonClass('secondary')} onClick={() => void itemsQuery.refetch()}>Retry</button>
+            </div>}
+
             {/* Quick scrap grade chips — loaded dynamically from database (purchase_items) */}
             {activeItems.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pb-1">
@@ -1356,63 +1438,41 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
               <table className="w-full table-fixed border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-border bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-700 h-9">
-                    <th className="w-10 min-w-[36px] px-2.5 py-2 text-left">#</th>
-                    <th className="min-w-[180px] px-3 py-2 text-left">Item</th>
-                    <th className="w-24 min-w-[85px] px-2 py-2 text-right">Bags (Bardan)</th>
-                    <th className="w-28 min-w-[100px] px-2 py-2 text-right">Weight (kg)</th>
-                    <th className="w-28 min-w-[100px] px-2 py-2 text-right">Rate (₹/kg)</th>
-                    <th
-                      className="w-20 min-w-[75px] px-2 py-2 text-center"
-                      title={
-                        currentVilaityMilli
-                          ? `Difference vs Jamnagar Brass benchmark (${formatChittyRate(currentVilaityMilli)}/kg)`
-                          : 'No Brass benchmark for this date'
-                      }
-                    >
-                      Mkt Δ
-                    </th>
-                    <th className="w-32 min-w-[110px] px-3 py-2 text-right">Amount</th>
-                    <th className="w-10 min-w-[36px] px-1 py-2 text-center"><span className="sr-only">Remove row</span></th>
+                    <th className="w-8 px-2.5 py-2 text-left">#</th>
+                    <th className="px-2 py-2 text-left">Item</th>
+                    <th className="w-24 px-2 py-2 text-right">Total Wt</th>
+                    <th className="w-20 px-2 py-2 text-right">Bardan</th>
+                    {showBardanWeights && <>
+                      <th className="w-20 px-2 py-2 text-right">B Less</th>
+                      <th className="w-20 px-2 py-2 text-right">Gross Wt</th>
+                    </>}
+                    <th className="w-24 px-2 py-2 text-right">Rate</th>
+                    <th className="w-28 px-3 py-2 text-right">Amount</th>
+                    <th className="w-8 px-1 py-2 text-center"><span className="sr-only">Remove row</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {lines.map((l, index) => {
                     const parsed = parsedLines[index]
+                    const material = materialByLine.get(l.id)
                     const last = findLastRateForItem(supplierBundleQuery.data, l.itemId, l.itemName)
                     return (
                       <tr key={l.id} className="group transition-colors hover:bg-secondary/60">
-                        <td className="w-10 min-w-[36px] px-2.5 py-2 font-mono text-[11px] text-muted-foreground">{index + 1}</td>
-                        <td className="min-w-[180px] px-3 py-2">
+                        <td className="w-8 px-2.5 py-2 font-mono text-[11px] text-muted-foreground">{index + 1}</td>
+                        <td className="px-2 py-2">
                           <ItemDropdownCell
                             items={activeItems}
                             selectedItemName={l.itemName}
                             inputId={`item-${l.id}`}
                             onSelect={(item) => handleItemSelect(l.id, item)}
                             onNext={() => {
-                              const nextInput = document.getElementById(`bardan-${l.id}`)
+                              const nextInput = document.getElementById(`weight-${l.id}`)
                               if (nextInput) (nextInput as HTMLInputElement).focus()
                             }}
                             onCreateItem={draftId ? undefined : handleCreateNewItem}
                           />
                         </td>
-                        <td className="w-24 min-w-[85px] px-2 py-2 text-right">
-                          <input
-                            id={`bardan-${l.id}`}
-                            type="text"
-                            placeholder="0"
-                            value={l.bardanStr}
-                            onChange={(e) => updateLine(l.id, { bardanStr: e.target.value })}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault()
-                                document.getElementById(`weight-${l.id}`)?.focus()
-                              }
-                            }}
-                            aria-label={`Bags or bardan for row ${index + 1}`}
-                            className="h-9 w-full rounded-md border border-border bg-card px-2 text-right font-mono tabular-nums text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
-                          />
-                        </td>
-                        <td className="w-28 min-w-[100px] px-2 py-2 text-right">
+                        <td className="w-24 px-2 py-2 text-right">
                           <input
                             id={`weight-${l.id}`}
                             type="text"
@@ -1423,14 +1483,37 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && !e.shiftKey) {
                                 e.preventDefault()
-                                document.getElementById(`rate-${l.id}`)?.focus()
+                                document.getElementById(`bardan-${l.id}`)?.focus()
                               }
                             }}
                             aria-label={`Weight in kg for row ${index + 1}`}
                             className="h-9 w-full rounded-md border border-border bg-card px-2 text-right font-mono tabular-nums text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
                           />
                         </td>
-                        <td className="w-28 min-w-[100px] px-2 py-2 text-right">
+                        <td className="w-20 px-2 py-2 text-right">
+                          <input
+                            id={`bardan-${l.id}`}
+                            type="text"
+                            placeholder="0"
+                            value={l.bardanStr}
+                            onChange={(e) => updateLine(l.id, { bardanStr: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault()
+                                const nextInput = (document.querySelector<HTMLElement>(`#bardan-less-${l.id}:enabled`) ?? document.getElementById(`rate-${l.id}`))
+                                nextInput?.focus()
+                              }
+                            }}
+                            aria-label={`Bags or bardan for row ${index + 1}`}
+                            className="h-9 w-full rounded-md border border-border bg-card px-2 text-right font-mono tabular-nums text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                          />
+                          {renderBagsSettled(l, index)}
+                        </td>
+                        {showBardanWeights && <>
+                          <td className="px-2 py-2 text-right font-mono tabular-nums">{renderBardanLess(l.id, index, parsed.weightG, material?.lessG)}</td>
+                          <td className="px-2 py-2 text-right font-mono font-semibold tabular-nums">{parsed.weightG > 0 ? gramsToKgText(material?.grossG ?? parsed.weightG) : '—'}</td>
+                        </>}
+                        <td className="w-24 px-2 py-2 text-right">
                           <input
                             id={`rate-${l.id}`}
                             type="text"
@@ -1457,14 +1540,12 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                               Last: ₹{last.rateRupees}/kg
                             </span>
                           )}
-                        </td>
-                        <td className="w-20 min-w-[75px] px-2 py-2 text-center">
                           <MktDeltaBadge rateMilli={parsed.rateMilli} marketMilli={isBrassBenchmarkItem(parsed.itemName) ? currentVilaityMilli : null} />
                         </td>
-                        <td className="w-32 min-w-[110px] px-3 py-2 text-right font-mono font-semibold tabular-nums text-foreground">
-                          {formatPaiseInr(parsed.amountPaise)}
+                        <td className="w-28 px-3 py-2 text-right font-mono font-semibold tabular-nums text-foreground">
+                          {formatPaiseInr(material?.netPaise ?? parsed.amountPaise)}
                         </td>
-                        <td className="w-10 min-w-[36px] px-1 py-2 text-center">
+                        <td className="w-8 px-1 py-2 text-center">
                           <button
                             type="button"
                             onClick={() => removeLine(l.id)}
@@ -1486,6 +1567,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
             <div className="block space-y-3 @3xl:hidden">
               {lines.map((l, index) => {
                 const parsed = parsedLines[index]
+                const material = materialByLine.get(l.id)
                 const last = findLastRateForItem(supplierBundleQuery.data, l.itemId, l.itemName)
                 return (
                   <div key={l.id} className="rounded-lg border border-border bg-card p-3 shadow-xs space-y-2.5">
@@ -1498,7 +1580,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                           inputId={`item-mob-${l.id}`}
                           onSelect={(item) => handleItemSelect(l.id, item)}
                           onNext={() => {
-                            const nextInput = document.getElementById(`bardan-mob-${l.id}`)
+                            const nextInput = document.getElementById(`weight-mob-${l.id}`)
                             if (nextInput) (nextInput as HTMLInputElement).focus()
                           }}
                           onCreateItem={draftId ? undefined : handleCreateNewItem}
@@ -1516,21 +1598,8 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                     </div>
                     <div className="grid grid-cols-2 gap-2 items-start pt-1">
                       <div>
-                        <label htmlFor={`bardan-mob-${l.id}`} className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
-                          Bags (Bardan)
-                        </label>
-                        <input
-                          id={`bardan-mob-${l.id}`}
-                          type="text"
-                          placeholder="0"
-                          value={l.bardanStr}
-                          onChange={(e) => updateLine(l.id, { bardanStr: e.target.value })}
-                          className="h-9 w-full rounded-md border border-border bg-card px-2 text-right font-mono tabular-nums text-xs text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
-                        />
-                      </div>
-                      <div>
                         <label htmlFor={`weight-mob-${l.id}`} className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
-                          Weight (kg)
+                          Total Wt
                         </label>
                         <input
                           id={`weight-mob-${l.id}`}
@@ -1543,9 +1612,33 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                         />
                       </div>
                       <div>
+                        <label htmlFor={`bardan-mob-${l.id}`} className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">
+                          Bardan
+                        </label>
+                        <input
+                          id={`bardan-mob-${l.id}`}
+                          type="text"
+                          placeholder="0"
+                          value={l.bardanStr}
+                          onChange={(e) => updateLine(l.id, { bardanStr: e.target.value })}
+                          className="h-9 w-full rounded-md border border-border bg-card px-2 text-right font-mono tabular-nums text-xs text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                        />
+                        {renderBagsSettled(l, index)}
+                      </div>
+                      {showBardanWeights && <>
+                        <div>
+                          <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">B Less</span>
+                          <div className="min-h-9 text-right font-mono tabular-nums">{renderBardanLess(l.id, index, parsed.weightG, material?.lessG, true)}</div>
+                        </div>
+                        <div>
+                          <span className="mb-1 block text-[11px] font-semibold text-muted-foreground">Gross Wt</span>
+                          <div className="flex h-9 items-center justify-end rounded-md border border-border bg-secondary/50 px-2 font-mono font-semibold tabular-nums">{parsed.weightG > 0 ? gramsToKgText(material?.grossG ?? parsed.weightG) : '—'}</div>
+                        </div>
+                      </>}
+                      <div>
                         <div className="flex items-center justify-between mb-1">
                           <label htmlFor={`rate-mob-${l.id}`} className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Rate (₹)
+                            Rate
                           </label>
                           <MktDeltaBadge rateMilli={parsed.rateMilli} marketMilli={isBrassBenchmarkItem(parsed.itemName) ? currentVilaityMilli : null} />
                         </div>
@@ -1580,7 +1673,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                           Amount
                         </span>
                         <div className="h-9 flex items-center justify-end px-2 font-mono text-xs font-bold tabular-nums text-foreground bg-secondary/50 rounded-md border border-border">
-                          {formatPaiseInr(parsed.amountPaise)}
+                          {formatPaiseInr(material?.netPaise ?? parsed.amountPaise)}
                         </div>
                       </div>
                     </div>
@@ -1589,6 +1682,11 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
               })}
             </div>
 
+
+            {!editBillId && draftBardan.length > 0 && parsedDraftBardan === null && (
+              <p className="text-xs font-medium text-destructive" role="status">Check the Bardan settlement. B Less must be above zero and cannot exceed Total Wt.</p>
+            )}
+
             {/* Summary strip under items table */}
             <div className="flex flex-wrap items-center justify-between gap-y-2 rounded-lg border border-border bg-secondary/60 px-3.5 py-2.5 text-xs">
               <div className="flex items-center gap-2 text-muted-foreground">
@@ -1596,12 +1694,16 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
               </div>
               <div className="flex flex-wrap items-center gap-4 sm:gap-6 font-mono tabular-nums">
                 <div className="text-right">
-                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Gross weight</span>
+                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Total Wt</span>
                   <span className="font-bold text-foreground">{totalWeightText} kg</span>
                 </div>
+                {totalBardanLessG > 0 && <div className="text-right">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Gross Wt</span>
+                  <span className="font-bold text-foreground">{gramsToKgText(totalWeightG - totalBardanLessG)} kg</span>
+                </div>}
                 <div className="text-right">
                   <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Line Total</span>
-                  <span className="font-bold text-foreground">{formatPaiseInr(billNet.linesTotalPaise)}</span>
+                  <span className="font-bold text-foreground">{formatPaiseInr(billNet.linesTotalPaise - billNet.bardanDeductPaise)}</span>
                 </div>
                 {(() => {
                   const netAdjustments = billNet.otherAdjustmentsPaise - billNet.qualityCutPaise
@@ -1627,9 +1729,10 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
           </Panel>
 
           {draftId && (draftBardan.length > 0 || draftQuery.data?.parsed.kind === 'valid') && <Panel className="space-y-3 p-3">
-            <div className="flex items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-slate-900">Draft Bardan</h3><p className="text-xs text-slate-600">Confirm each bag settlement before saving.</p></div><button type="button" className={buttonClass('secondary')} onClick={() => setDraftBardan((rows) => [...rows, { id: generateLineId(), weightKgStr: '', rateRupeesStr: '', method: 'deduct', creditRupeesStr: '', cashRupeesStr: '', date, note: '' }])}>Add Bardan</button></div>
+            <div className="flex items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-slate-900">Draft Bardan</h3><p className="text-xs text-slate-600">Confirm each settlement. Enter the actual bags settled when the item has a bag count.</p></div><button type="button" className={buttonClass('secondary')} onClick={() => setDraftBardan((rows) => [...rows, { id: generateLineId(), weightKgStr: '', rateRupeesStr: '', method: 'deduct', creditRupeesStr: '', cashRupeesStr: '', date, note: '' }])}>Add Bardan</button></div>
             {draftBardan.map((entry, index) => <div key={entry.id} className="grid gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3 sm:grid-cols-3">
               <label className="text-xs font-medium text-slate-600">Method<select className={`${inputClass} mt-1`} value={entry.method} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, method: event.target.value as DraftBardanFormItem['method'] } : row))}>{['deduct', 'in_kind', 'cash_back', 'advance'].map((method) => <option key={method} value={method}>{method.replace('_', ' ')}</option>)}</select></label>
+              <label className="text-xs font-medium text-slate-600">Bags settled<input className={`${inputClass} mt-1`} inputMode="numeric" value={entry.bagCountText ?? ''} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, bagCountText: event.target.value } : row))} /></label>
               <label className="text-xs font-medium text-slate-600">Bardan kg<input className={`${inputClass} mt-1`} inputMode="decimal" value={entry.weightKgStr} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, weightKgStr: event.target.value } : row))} /></label>
               <label className="text-xs font-medium text-slate-600">Rate ₹/kg<input className={`${inputClass} mt-1`} inputMode="decimal" value={entry.rateRupeesStr} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, rateRupeesStr: event.target.value } : row))} /></label>
               <label className="text-xs font-medium text-slate-600">Credit ₹ (blank = calculated)<input className={`${inputClass} mt-1`} inputMode="decimal" value={entry.creditRupeesStr} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, creditRupeesStr: event.target.value } : row))} /></label>
@@ -1639,48 +1742,6 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
               <button type="button" className={buttonClass('secondary')} onClick={() => setDraftBardan((rows) => rows.filter((row) => row.id !== entry.id))}>Remove {index + 1}</button>
             </div>)}
             {parsedDraftBardan === null && <p role="alert" className="text-xs font-semibold text-rose-700">Complete each bardan number before saving.</p>}
-          </Panel>}
-
-          {!editBillId && !draftId && <Panel className="p-3">
-            <button type="button" onClick={() => setBardanOpen((open) => !open)} aria-expanded={bardanOpen} className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left transition hover:bg-secondary">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                Settle bardan on this bill
-                {draftBardan.length > 0 && <span className="rounded-full bg-secondary px-1.5 py-0.5 font-bold text-foreground normal-case tracking-normal">{draftBardan.length}</span>}
-              </span>
-              <ChevronDown size={14} className={`text-muted-foreground transition-transform ${bardanOpen ? '' : '-rotate-90'}`} />
-            </button>
-            {bardanOpen && <div className="mt-2 rounded-lg border border-border bg-secondary/50 p-2">
-              {draftBardan.length > 0 && <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[375px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-600">
-                    <tr><th scope="col" className="py-1.5 pr-2">Item / rate</th><th scope="col" className="px-2 py-1.5">Bardan kg</th><th scope="col" className="px-2 py-1.5">Bags / kg per bag</th><th scope="col"><span className="sr-only">Remove</span></th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {draftBardan.map((entry, index) => {
-                      const line = parsedLines.find((row) => row.id === entry.rateLineKey)
-                      const bags = purchaseReceiptBagCount(line?.bardanStr)
-                      const kg = Number(entry.weightKgStr)
-                      return <tr key={entry.id}>
-                        <td className="py-1.5 pr-2"><select aria-label={`Bardan item and rate, row ${index + 1}`} className={`${inputClass} w-full`} value={entry.rateLineKey ?? ''} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, rateLineKey: event.target.value } : row))}>
-                          <option value="">Choose a bill line</option>
-                          {parsedLines.map((row) => row.itemName && row.rateMilli > 0 && <option value={row.id} key={row.id}>{row.itemName} · {formatChittyRate(row.rateMilli)}/kg</option>)}
-                        </select></td>
-                        <td className="w-24 px-2 py-1.5"><input aria-label={`Bardan weight in kg, row ${index + 1}`} className={`${inputClass} w-full`} inputMode="decimal" value={entry.weightKgStr} onChange={(event) => setDraftBardan((rows) => rows.map((row) => row.id === entry.id ? { ...row, weightKgStr: event.target.value } : row))} /></td>
-                        <td className="whitespace-nowrap px-2 py-1.5 tabular-nums text-slate-600">{bags > 0 ? `${bags} bags` : '—'}{bags > 0 && Number.isFinite(kg) && kg > 0 && <span className="block">{(kg / bags).toFixed(2)} kg/bag</span>}</td>
-                        <td className="py-1.5 text-right"><button type="button" className="rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-700" aria-label={`Remove bardan row ${index + 1}`} onClick={() => setDraftBardan((rows) => rows.filter((row) => row.id !== entry.id))}>×</button></td>
-                      </tr>
-                    })}
-                  </tbody>
-                </table>
-              </div>}
-              {draftBardan.length > 0 && <p className="mt-2 text-xs" role="status">{parsedDraftBardan ? `Bardan credit ${formatPaiseInr(billNet.bardanDeductPaise)} · Bill net ${formatPaiseInr(billNet.netPaise)}` : 'Enter a weight and select a rate line for each entry.'}</p>}
-              <button type="button" className={`${buttonClass('secondary')} mt-2`} onClick={() => {
-                const eligible = parsedLines.flatMap((line, index) => line.itemName && line.rateMilli > 0 ? [index] : [])
-                const marked = eligible.filter((index) => purchaseReceiptMemoText(parsedLines[index].bardanStr))
-                const choices = marked.length ? marked : eligible
-                setDraftBardan((rows) => [...rows, { id: generateLineId(), rateLineKey: choices.length === 1 ? parsedLines[choices[0]].id : undefined, weightKgStr: '', rateRupeesStr: '', method: 'deduct', creditRupeesStr: '', cashRupeesStr: '', date, note: '' }])
-              }}>Add Bardan</button>
-            </div>}
           </Panel>}
 
           {/* Adjustments — collapsible with count */}
@@ -2022,7 +2083,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
 
       <Dialog open={saveConfirmOpen} onOpenChange={(open) => { if (!saveMutation.isPending) setSaveConfirmOpen(open) }}>
         <DialogContent
-          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[780px]"
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"
           onOpenAutoFocus={(event) => {
             event.preventDefault()
             saveConfirmButtonRef.current?.focus()

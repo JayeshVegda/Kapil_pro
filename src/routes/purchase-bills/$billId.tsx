@@ -15,12 +15,14 @@ import {
 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { BillChitty } from '@/components/suppliers/bill-chitty'
+import { PurchaseChittyPrintDialog } from '@/components/suppliers/purchase-chitty-print-dialog'
 import { isBrassBenchmarkItem } from '@/domain/purchase-market-benchmark'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { buttonClass } from '@/components/ui/form-control-classes'
 import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-bill-presentation'
 import {
   AddBardanModal,
+  ManageBardanModal,
   CancelBillModal,
   RecordPaymentModal,
   SettleToNilModal,
@@ -45,7 +47,7 @@ export const Route = createFileRoute('/purchase-bills/$billId')({
   component: PurchaseBillChittyPage,
 })
 
-type ChittyModal = null | 'bardan' | 'payment' | 'settleNil' | 'cancelBill'
+type ChittyModal = null | 'bardan' | 'payment' | 'settleNil' | 'cancelBill' | 'print'
 
 function findVilaityForDate(history: Array<{ date: string; vilaityMilli: number }>, targetDate: string) {
   if (!history.length) return null
@@ -185,11 +187,11 @@ function PurchaseBillChittyPage() {
         {!bill.cancelled && (
           <>
             <ActionButton icon={<Coins size={13} />} label="Record Payment" onClick={() => setModal('payment')} />
-            <ActionButton icon={<Package size={13} />} label="Add Bardan" onClick={() => setModal('bardan')} />
           </>
         )}
+        <ActionButton icon={<Package size={13} />} label="Bardan" onClick={() => setModal('bardan')} />
         <span className="ml-auto inline-flex items-center gap-1.5">
-          <ActionButton icon={<Printer size={13} />} label="Print" disabled={!chittyData.supplierName.trim()} onClick={() => window.print()} />
+          <ActionButton icon={<Printer size={13} />} label="Print" disabled={!chittyData.supplierName.trim() || billQuery.isFetching || bundleQuery.isFetching || billQuery.isError || bundleQuery.isError} onClick={() => setModal('print')} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" aria-label="More bill actions" className={`${buttonClass('secondary')} h-8 px-2.5 text-xs`}>
@@ -206,7 +208,7 @@ function PurchaseBillChittyPage() {
         </span>
       </div>
 
-      <div className="px-3 pt-3 space-y-3 max-w-4xl mx-auto">
+      <div className="px-3 pt-3 space-y-3 max-w-3xl mx-auto">
         {/* Chitty — the only exported/printed region */}
         <div ref={exportRef} className="rounded-xl bg-slate-100/60 p-2 sm:p-4">
           <BillChitty data={chittyData} mode="view" />
@@ -271,7 +273,8 @@ function PurchaseBillChittyPage() {
       </div>
 
       {/* Modals */}
-      {modal === 'bardan' && <AddBardanModal billId={bill.id} onClose={() => setModal(null)} />}
+      {modal === 'print' && <PurchaseChittyPrintDialog key={chittyData.inNo} data={chittyData} onClose={() => setModal(null)} />}
+      {modal === 'bardan' && <ManageBardanModal billId={bill.id} onClose={() => setModal(null)} />}
       {bardanDraftId && bardanDraft.data && !bardanDraft.isError && <AddBardanModal key={bardanDraftId} billId={bill.id} draft={bardanDraft.data} onClose={closeBardanDraft} />}
       {bardanDraftId && bardanDraft.isError && <div role="alert" className="flex items-center gap-2 rounded border bg-white p-3 text-sm">{toUserMessage(bardanDraft.error)} <button type="button" className={buttonClass('secondary')} onClick={closeBardanDraft}>Dismiss</button></div>}
       {modal === 'payment' && (

@@ -1,8 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState, type RefObject } from 'react'
-import { X } from 'lucide-react'
-import { countPendingDrafts, loadDraftItemMasters, loadDraftPage } from '@/data/bill-drafts'
+import { History, X } from 'lucide-react'
+import { z } from 'zod'
+import { countPendingDrafts, loadDraftItemMasters, loadDraftPage, loadPendingSalesBillReceiptLinks } from '@/data/bill-drafts'
 import { countPendingPaymentDrafts, loadPaymentDraftPage, savePaymentFromDraft } from '@/data/payment-drafts'
 import { countPendingPurchaseBillDrafts, loadPurchaseBillDraftLane, repairPurchaseBillDraft, type PurchaseBillDraftView } from '@/data/purchase-bill-drafts'
 import { countPendingPurchasePaymentDrafts, loadPurchasePaymentDraftLane, repairPurchasePaymentDraft, type PurchasePaymentDraftView } from '@/data/purchase-payment-drafts'
@@ -34,14 +35,28 @@ import { loadCastingMaterials } from '@/data/casting'
 import { matchPurchaseMaster } from '@/domain/purchase-bill-draft'
 import { matchCastingMaterial } from '@/domain/casting-session-draft'
 import { StatusChip } from '@/components/ui/status-chip'
-import { Panel } from '@/components/ui/panel'
 import { DataTable } from '@/components/ui/data-table'
 import { MuseDraftReview, type DraftReviewIntent } from '@/components/drafts/muse-draft-review'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { buttonClass, inputClass, selectClass } from '@/components/ui/form-control-classes'
+import { cn } from '@/lib/utils'
 import type { ColumnDef } from '@tanstack/react-table'
 
-export const Route = createFileRoute('/drafts')({ component: DraftsPage })
+export const Route = createFileRoute('/drafts')({
+  validateSearch: z.object({
+    module: z.enum(['all', 'sales', 'purchase', 'casting']).optional().catch(undefined),
+    status: z.enum(['pending_review', 'approved', 'rejected', 'all']).optional().catch(undefined),
+  }),
+  component: DraftsPage,
+})
+
+const moduleLabel = { all: 'All', sales: 'Sales', purchase: 'Purchase', casting: 'Casting' } as const
+const moduleTone = { sales: 'selection', purchase: 'success', casting: 'warning' } as const
+const subtypes = {
+  sales: [['bill', 'Bills'], ['payment', 'Payments']],
+  purchase: [['bill', 'Bills'], ['payment', 'Payments'], ['action', 'Purchase actions']],
+} as const
+const compactButton = (variant: 'primary' | 'secondary' = 'secondary') => cn(buttonClass(variant), 'h-7 px-2 py-0 text-xs')
 
 type InboxRow = InboxEntry & {
   source: 'sales-bill' | 'sales-payment' | 'purchase-bill' | 'purchase-payment' | 'purchase-action' | 'casting-session'
@@ -56,16 +71,45 @@ type InboxRow = InboxEntry & {
   waitingFor?: string
   isOpeningBalance?: boolean
   projectedPosition?: string
+  attachedReceiptCount?: number
+}
+
+function draftMaterial(row: InboxRow) {
+  if (row.source === 'sales-bill') return (row.view as DraftView).rows.map((line) => line.itemName).join(', ')
+  if (row.source === 'purchase-bill') {
+    const { parsed } = row.view as PurchaseBillDraftView
+    return parsed.kind === 'valid' ? parsed.value.lines.map((line) => line.item_name).join(', ') : ''
+  }
+  if (row.source === 'casting-session') {
+    const { parsed } = row.view as CastingSessionDraftView
+    return parsed.kind === 'valid' ? [...new Set(parsed.value.batches.flatMap((batch) => batch.inputs.map((line) => line.material_name)))].join(', ') : ''
+  }
+  if (row.source === 'purchase-action' && row.label === 'New supplier + bill') {
+    const action = prepareMusePurchaseAction((row.view as MusePurchaseActionRecord).payload)
+    if (action.kind === 'new_supplier_bill') return action.bill.lines.map((line) => line.item_name).join(', ')
+  }
+  return ''
 }
 
 function DraftsPage() {
   const { purchaseEnabled, castingEnabled } = useModuleSettings()
   const navigate = useNavigate()
   const client = useQueryClient()
-  const [showHistory, setShowHistory] = useState(false)
-  const [module, setModule] = useState<InboxModule | 'all'>('all')
-  const [kind, setKind] = useState<InboxKind | 'all'>('all')
-  const [status, setStatus] = useState<InboxStatus | 'all'>('all')
+  const filters = Route.useSearch()
+  const navigateFilters = Route.useNavigate()
+  const module = filters.module === 'purchase' && !purchaseEnabled || filters.module === 'casting' && !castingEnabled ? 'all' : filters.module ?? 'all'
+  const status = filters.status ?? 'pending_review'
+  const showHistory = status !== 'pending_review'
+  const [typeFilter, setTypeFilter] = useState<{ module: InboxModule | 'all'; kind: InboxKind | 'all' }>({ module: 'all', kind: 'all' })
+  const kind = typeFilter.module === module ? typeFilter.kind : 'all'
+  const options = module === 'sales' || module === 'purchase' ? subtypes[module] : undefined
+  const selectModule = (next: InboxModule | 'all') => {
+    setTypeFilter({ module: next, kind: 'all' })
+    void navigateFilters({ search: (previous) => ({ ...previous, module: next === 'all' ? undefined : next }), replace: true })
+  }
+  const selectStatus = (next: InboxStatus | 'all') => {
+    void navigateFilters({ search: (previous) => ({ ...previous, status: next === 'pending_review' ? undefined : next }), replace: true })
+  }
   const [search, setSearch] = useState('')
   const [needsCorrection, setNeedsCorrection] = useState(false)
   const [repairing, setRepairing] = useState<InboxRow | null>(null)
@@ -77,13 +121,21 @@ function DraftsPage() {
   const items = useQuery({ queryKey: ['draft-page-items'], queryFn: loadDraftItemMasters, staleTime: 300_000 })
   const fetchStatus = showHistory ? 'all' : 'pending'
   const salesBills = useQuery({ queryKey: ['bill-drafts-page', fetchStatus, ''], queryFn: () => loadDraftPage({ page: 1, perPage: 50, status: fetchStatus, search: '' }), refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
-  const salesPayments = useQuery({ queryKey: ['payment-drafts-page', fetchStatus, ''], queryFn: () => loadPaymentDraftPage({ page: 1, perPage: 50, status: fetchStatus, search: '' }), refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
+  const receiptLinks = useQuery({ queryKey: ['pending-sales-bill-receipt-links'], queryFn: loadPendingSalesBillReceiptLinks, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
+  const linkedToPendingBills = receiptLinks.data ?? []
+  const salesPayments = useQuery({
+    queryKey: ['payment-drafts-page', fetchStatus, '', linkedToPendingBills],
+    queryFn: () => loadPaymentDraftPage({ page: 1, perPage: 50, status: fetchStatus, search: '', linkedToPendingBills }),
+    enabled: receiptLinks.isSuccess, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true,
+  })
   const purchaseBills = useQuery({ queryKey: ['purchase-bill-drafts', showHistory], queryFn: () => loadPurchaseBillDraftLane(showHistory), enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const purchasePayments = useQuery({ queryKey: ['purchase-payment-drafts', showHistory], queryFn: () => loadPurchasePaymentDraftLane(showHistory), enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const purchaseActions = useQuery({ queryKey: musePurchaseActionsKey, queryFn: loadMusePurchaseActions, enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const castingSessions = useQuery({ queryKey: ['casting-session-drafts', showHistory], queryFn: () => loadCastingSessionDraftLane(showHistory), enabled: castingEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const salesBillCount = useQuery({ queryKey: ['bill-drafts-pending-count'], queryFn: countPendingDrafts, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
-  const salesPaymentCount = useQuery({ queryKey: ['payment-drafts-pending-count'], queryFn: countPendingPaymentDrafts, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
+  const salesPaymentCount = useQuery({ queryKey: ['payment-drafts-pending-count', linkedToPendingBills],
+    queryFn: () => countPendingPaymentDrafts(linkedToPendingBills), enabled: receiptLinks.isSuccess,
+    refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const purchaseBillCount = useQuery({ queryKey: ['purchase-bill-drafts-count'], queryFn: countPendingPurchaseBillDrafts, enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const purchasePaymentCount = useQuery({ queryKey: ['purchase-payment-drafts-count'], queryFn: countPendingPurchasePaymentDrafts, enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const castingCount = useQuery({ queryKey: ['casting-session-drafts-count'], queryFn: countPendingCastingSessionDrafts, enabled: castingEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
@@ -118,7 +170,7 @@ function DraftsPage() {
     ...(purchaseActions.data ?? []).map(actionRow),
     ...(salesBills.data?.drafts ?? []).map(({ draft, items: lines, payments }): InboxRow => {
       const view = buildDraftView(draft, lines, payments, items.data ?? [])
-      return { id: view.id, module: 'sales', kind: 'bill', source: 'sales-bill', status: view.status, created: view.created, view, party: view.customerName || 'Unmatched party', date: view.date, amount: view.itemsSubtotal > 0 ? `₹${formatInrInteger(view.grandTotal)}` : '—', confidence: view.confidence, label: view.museNewCustomer ? 'New customer + bill' : undefined, warning: (!view.isPartyLinked && !view.museNewCustomer) || view.rows.some((line) => !line.matched) ? 'Unmatched' : view.confidence < 0.7 ? 'Low confidence' : '', invalid: false, searchText: [view.customerName, view.notes, draft.raw_text, ...view.rows.map((line) => line.itemName)].join(' ') }
+      return { id: view.id, module: 'sales', kind: 'bill', source: 'sales-bill', status: view.status, created: view.created, view, party: view.customerName || 'Unmatched party', date: view.date, amount: view.itemsSubtotal > 0 ? `₹${formatInrInteger(view.grandTotal)}` : '—', confidence: view.confidence, label: view.museNewCustomer ? 'New customer + bill' : undefined, warning: (!view.isPartyLinked && !view.museNewCustomer) || view.rows.some((line) => !line.matched) ? 'Unmatched' : view.confidence < 0.7 ? 'Low confidence' : '', invalid: false, attachedReceiptCount: payments.filter((receipt) => receipt.amount > 0).length, searchText: [view.customerName, view.notes, draft.raw_text, ...payments.map((receipt) => receipt.amount), ...view.rows.map((line) => line.itemName)].join(' ') }
     }),
     ...(salesPayments.data?.drafts ?? []).map((view): InboxRow => ({ id: view.id, module: 'sales', kind: 'payment', source: 'sales-payment', status: view.status, created: view.created, view, party: view.customerName || 'Unmatched party', date: view.date, amount: `₹${formatInrInteger(view.amount)}`, confidence: view.confidence, warning: !view.isPartyLinked ? 'Unmatched' : view.confidence < 0.7 ? 'Low confidence' : '', invalid: false, searchText: [view.customerName, view.note, view.rawText].join(' ') })),
     ...(purchaseBills.data ?? []).map((view): InboxRow => ({ id: view.id, module: 'purchase', kind: 'bill', source: 'purchase-bill', status: view.status, created: view.created, view, party: view.parsed.kind === 'valid' ? view.parsed.value.supplier_name : 'Invalid draft', date: view.parsed.kind === 'valid' ? view.parsed.value.date : '', amount: view.parsed.kind === 'valid' ? formatPaiseInr(getPurchaseDraftSummary(view.parsed.value).net.netPaise) : '—', confidence: view.confidence, warning: view.parsed.kind === 'invalid' ? 'Invalid draft' : !matchPurchaseMaster(view.parsed.value.supplier_name, view.parsed.value.supplier_id, supplierMasters) || view.parsed.value.lines.some((line) => !matchPurchaseMaster(line.item_name, line.item_id, purchaseItemMasters)) ? 'Unmatched' : view.confidence < 0.7 ? 'Low confidence' : '', invalid: view.parsed.kind === 'invalid', searchText: [view.raw_text, view.notes, view.parsed.kind === 'valid' ? [view.parsed.value.supplier_name, ...view.parsed.value.lines.map((line) => line.item_name)].join(' ') : ''].join(' ') })),
@@ -155,11 +207,13 @@ function DraftsPage() {
       row.waitingFor = view.supplier_draft
     }
   }
+  const needsAttention = (row: InboxRow) => row.status === 'pending_review' && Boolean(row.warning)
   const rows = groupOpeningDrafts(filterDraftInbox(allRows, { purchaseEnabled, castingEnabled, showHistory, module, kind, status, search })
-    .filter((row) => !needsCorrection || (row.status === 'pending_review' && Boolean(row.warning))))
+    .filter((row) => !needsCorrection || needsAttention(row))
+    .sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a))))
   const counts = { sales: (salesBillCount.data ?? 0) + (salesPaymentCount.data ?? 0), purchase: purchaseEnabled ? (purchaseBillCount.data ?? 0) + (purchasePaymentCount.data ?? 0) + (purchaseActions.data ?? []).filter((row) => row.status === 'pending_review').length : 0, casting: castingEnabled ? castingCount.data ?? 0 : 0 }
-  const firstError = [salesBills, salesPayments, purchaseBills, purchasePayments, purchaseActions, castingSessions].find((query) => query.isError)?.error
-  const refresh = () => { for (const key of ['muse_purchase_action_drafts', 'bill-drafts-page', 'payment-drafts-page', 'purchase-bill-drafts', 'purchase-payment-drafts', 'casting-session-drafts', 'bill-drafts-pending-count', 'payment-drafts-pending-count', 'purchase-bill-drafts-count', 'purchase-payment-drafts-count', 'casting-session-drafts-count']) void client.invalidateQueries({ queryKey: [key] }) }
+  const firstError = [salesBills, salesPayments, receiptLinks, purchaseBills, purchasePayments, purchaseActions, castingSessions].find((query) => query.isError)?.error
+  const refresh = () => { for (const key of ['muse_purchase_action_drafts', 'bill-drafts-page', 'payment-drafts-page', 'pending-sales-bill-receipt-links', 'purchase-bill-drafts', 'purchase-payment-drafts', 'casting-session-drafts', 'bill-drafts-pending-count', 'payment-drafts-pending-count', 'purchase-bill-drafts-count', 'purchase-payment-drafts-count', 'casting-session-drafts-count']) void client.invalidateQueries({ queryKey: [key] }) }
   const repair = useMutation({
     mutationFn: async () => {
       if (!repairing) return
@@ -205,37 +259,64 @@ function DraftsPage() {
     else void navigate({ to: '/casting/new-session', search: { draftId: row.id } })
   }
   const columns: ColumnDef<InboxRow, unknown>[] = [
-    { header: 'Module / Type', cell: ({ row }) => <div className="flex flex-wrap gap-1"><StatusChip tone="selection">{row.original.module}</StatusChip><StatusChip>{row.original.label || row.original.kind}</StatusChip></div> },
-    { header: 'Party / Material', cell: ({ row }) => <span className="font-medium text-slate-900">{row.original.party}</span> },
-    { header: 'Date', cell: ({ row }) => <div>{row.original.date ? formatFullDate(row.original.date) : '—'}<div className="text-[11px] text-slate-500">{draftAge(row.original.created)}</div></div> },
-    { header: 'Amount / Weight', cell: ({ row }) => <div><span className="font-mono tabular-nums">{row.original.amount}</span>{row.original.projectedPosition && <p className="text-xs text-slate-600">{row.original.projectedPosition}</p>}</div> },
-    // Age is displayed under the business date.
+    { header: 'Module / Type', cell: ({ row: { original: row } }) => <StatusChip tone={moduleTone[row.module]} className="whitespace-nowrap px-1.5 py-0">{moduleLabel[row.module]} · <span className="ml-1 capitalize">{row.label || row.kind}</span></StatusChip> },
+    { header: 'Party / Material', cell: ({ row: { original: row } }) => {
+      const material = draftMaterial(row)
+      return <div className="max-w-60 leading-tight"><p className="truncate font-medium text-slate-900" title={row.party}>{row.source === 'casting-session' && material ? 'Casting session' : row.party}</p>{material && <p className="truncate text-[11px] text-slate-500" title={material}>{material}</p>}</div>
+    } },
+    { header: 'Date', cell: ({ row }) => <span className="whitespace-nowrap" title={`Draft received ${draftAge(row.original.created)}`}>{row.original.date ? formatFullDate(row.original.date) : '—'}</span> },
+    { header: 'Amount / Weight', cell: ({ row }) => <div><span className="font-mono tabular-nums">{row.original.amount}</span>{row.original.projectedPosition && <p className="text-xs text-slate-600">{row.original.projectedPosition}</p>}{Boolean(row.original.attachedReceiptCount) && <p className="text-[11px] text-slate-600">{row.original.attachedReceiptCount} attached {row.original.attachedReceiptCount === 1 ? 'receipt' : 'receipts'}</p>}</div> },
     // Low confidence is shown only when it needs the operator's attention.
     { header: 'Status', cell: ({ row }) => <div className="flex flex-wrap gap-1"><StatusChip tone={row.original.status === 'pending_review' ? 'warning' : 'neutral'}>{row.original.status.replace('_', ' ')}</StatusChip>{row.original.warning && <StatusChip tone="danger">{row.original.warning}</StatusChip>}{row.original.status === 'rejected' && row.original.view.rejection_reason && <p className="basis-full break-words text-xs text-slate-600">{row.original.view.rejection_reason}</p>}</div> },
-    { header: 'Actions', cell: ({ row: { original: row } }) => <div className="flex flex-wrap items-center gap-1.5">
+    { header: 'Actions', cell: ({ row: { original: row } }) => <div className="flex items-center gap-1 whitespace-nowrap">
       {row.status === 'pending_review' ? <>
-        <button type="button" className={buttonClass('primary')} onClick={() => {
+        <button type="button" className={compactButton('primary')} aria-label={allRows.some((item) => item.id === row.waitingFor && item.isOpeningBalance) ? 'Confirm opening balance first' : 'Preview and confirm'} onClick={() => {
           const opening = allRows.find((item) => item.id === row.waitingFor && item.isOpeningBalance)
           setReviewing({ row: opening ?? row, intent: 'confirm' })
-        }}>{allRows.some((item) => item.id === row.waitingFor && item.isOpeningBalance) ? 'Review opening balance first' : 'Preview and confirm'}</button>
-        <button type="button" className={buttonClass('secondary')} onClick={() => setReviewing({ row, intent: 'load' })}>Preview and load</button>
-        <button type="button" className={buttonClass('secondary')} onClick={() => setReviewing({ row, intent: 'reject' })}>Preview and reject</button>
-      </> : !row.invalid && row.source !== 'sales-payment' && <button type="button" className={buttonClass('secondary')} onClick={() => setSelected(row)}>View</button>}
+        }}>Confirm</button>
+        <button type="button" className={compactButton()} aria-label="Preview and load" onClick={() => setReviewing({ row, intent: 'load' })}>Load</button>
+        <button type="button" className={compactButton()} aria-label="Preview and reject" onClick={() => setReviewing({ row, intent: 'reject' })}>Reject</button>
+      </> : !row.invalid && row.source !== 'sales-payment' && <button type="button" className={compactButton()} onClick={() => setSelected(row)}>View</button>}
     </div> },
   ]
-  return <div className="w-full space-y-3 px-3 pb-12 pt-3 sm:px-5 lg:px-7">
-    <Panel className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2"><div><h1 className="text-lg font-semibold">AI Drafts</h1><p className="text-xs text-slate-600">Review Sales, Purchase, and Casting proposals here. Nothing posts until you confirm.</p></div><button type="button" className={buttonClass('secondary')} onClick={() => { setShowHistory(!showHistory); setStatus('all') }}>{showHistory ? 'Pending only' : 'Show history'}</button></div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex flex-wrap gap-1" aria-label="Module filter">{(['all', 'sales', 'purchase', 'casting'] as const).filter((item) => item === 'all' || item === 'sales' || item === 'purchase' && purchaseEnabled || item === 'casting' && castingEnabled).map((item) => <button key={item} type="button" onClick={() => setModule(item)} className={item === module ? buttonClass() : buttonClass('secondary')}>{item === 'all' ? `All ${counts.sales + counts.purchase + counts.casting}` : `${item[0].toUpperCase()}${item.slice(1)} ${counts[item]}`}</button>)}</div>
-        <select aria-label="Draft type" className={`${selectClass} w-auto`} value={kind} onChange={(event) => setKind(event.target.value as InboxKind | 'all')}><option value="all">All types</option><option value="bill">Bills</option><option value="payment">Payments</option>{purchaseEnabled && <option value="action">Purchase actions</option>}{castingEnabled && <option value="session">Sessions</option>}</select>
-        <select aria-label="Draft status" className={`${selectClass} w-auto`} value={showHistory ? status : 'pending_review'} disabled={!showHistory} onChange={(event) => setStatus(event.target.value as InboxStatus | 'all')}><option value="all">All statuses</option><option value="pending_review">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select>
-        {<button type="button" aria-pressed={needsCorrection} onClick={() => setNeedsCorrection(!needsCorrection)} className={buttonClass(needsCorrection ? 'primary' : 'secondary')}>Needs attention</button>}
-        <input aria-label="Search drafts" className={`${inputClass} min-w-36 flex-1`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search party, material, message…" />
-      </div>
-      {Boolean(firstError) && <p role="alert" className="text-xs text-rose-700">One draft type could not be loaded. Other drafts are still available. <button type="button" className="underline" onClick={refresh}>Retry</button></p>}
-    </Panel>
-    <DataTable data={rows} columns={columns} loading={salesBills.isLoading || salesPayments.isLoading || purchaseEnabled && (purchaseBills.isLoading || purchasePayments.isLoading || purchaseActions.isLoading) || castingEnabled && castingSessions.isLoading} empty={search || module !== 'all' || kind !== 'all' || status !== 'all' ? 'No drafts match these filters.' : showHistory ? 'No draft history yet.' : 'No pending drafts. You are all caught up.'} initialPageSize={25} />
+  const emptyMessage = search.trim() || kind !== 'all' || needsCorrection ? 'No drafts match these filters.'
+    : module !== 'all' ? `No ${module} drafts${status === 'approved' || status === 'rejected' ? ` marked ${status}` : status === 'pending_review' ? ' pending' : ''}.`
+      : status === 'pending_review' ? 'No pending drafts. All caught up ✓'
+        : status === 'all' ? 'No draft history yet.' : `No ${status} drafts.`
+  return <div className="w-full px-3 pb-6 pt-3 sm:px-5 lg:px-7">
+    <DataTable data={rows} columns={columns} loading={salesBills.isLoading || receiptLinks.isLoading || salesPayments.isLoading || purchaseEnabled && (purchaseBills.isLoading || purchasePayments.isLoading || purchaseActions.isLoading) || castingEnabled && castingSessions.isLoading}
+      empty={emptyMessage} initialPageSize={25} compact={{
+        highlightRow: needsAttention,
+        footerNote: 'Nothing posts until you confirm.',
+        toolbar: (columnControl) => <>
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+            <div role="group" aria-label="Module filter" className="flex flex-wrap gap-1">
+              {(['all', 'sales', 'purchase', 'casting'] as const).filter((item) => item === 'all' || item === 'sales' || item === 'purchase' && purchaseEnabled || item === 'casting' && castingEnabled).map((item) => {
+                const count = item === 'all' ? counts.sales + counts.purchase + counts.casting : counts[item]
+                return <button key={item} type="button" aria-pressed={item === module} onClick={() => selectModule(item)}
+                  className={cn(compactButton(item === module ? 'primary' : 'secondary'), 'h-8')}>
+                  {moduleLabel[item]}{count > 0 && <span aria-label={`${count} pending`} className={cn('rounded px-1 text-[10px] tabular-nums', item === module ? 'bg-white/20' : 'bg-slate-100 text-slate-600')}>{count}</span>}
+                </button>
+              })}
+            </div>
+            {options && <select aria-label="Draft type" className={cn(selectClass, 'h-8 w-auto px-2 text-xs')} value={kind} onChange={(event) => setTypeFilter({ module, kind: event.target.value as InboxKind | 'all' })}>
+              <option value="all">All types</option>{options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>}
+            <select aria-label="Draft status" className={cn(selectClass, 'h-8 w-auto px-2 text-xs')} value={status} onChange={(event) => selectStatus(event.target.value as InboxStatus | 'all')}>
+              <option value="pending_review">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All</option>
+            </select>
+            <button type="button" aria-pressed={needsCorrection} onClick={() => setNeedsCorrection(!needsCorrection)}
+              className={cn(compactButton(), 'h-8 rounded-full aria-pressed:border-amber-200 aria-pressed:bg-amber-50 aria-pressed:text-amber-800')}>Needs attention</button>
+            <input aria-label="Search drafts" className={cn(inputClass, 'h-8 min-w-32 flex-1 text-xs')} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search drafts…" />
+            <div className="ml-auto flex items-center gap-1">
+              {columnControl}
+              <button type="button" title="History" aria-label="History" aria-pressed={status === 'all'} onClick={() => selectStatus(status === 'all' ? 'pending_review' : 'all')}
+                className={cn(compactButton(), 'h-8 w-8 p-0 aria-pressed:border-slate-400 aria-pressed:bg-slate-100')}><History size={15} aria-hidden /></button>
+            </div>
+          </div>
+          {Boolean(firstError) && <p role="alert" className="px-3 pb-2 text-xs text-rose-700">One draft type could not be loaded. Other drafts are still available. <button type="button" className="underline" onClick={refresh}>Retry</button></p>}
+        </>,
+      }} />
     {selected?.source === 'purchase-action' && <MusePurchaseActionReview key={selected.id} selected={selected.view as MusePurchaseActionRecord} onClose={() => { setSelected(null); refresh() }} />}
     {selected?.source === 'sales-bill' && (selected.view as DraftView).museNewCustomer && <MuseNewCustomerReview key={selected.id} view={selected.view as DraftView} onClose={() => { setSelected(null); refresh() }} />}
     {repairing && <Dialog open onOpenChange={(open) => { if (!open && !repair.isPending) setRepairing(null) }}>

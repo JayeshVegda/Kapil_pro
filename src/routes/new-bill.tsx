@@ -64,7 +64,7 @@ type BillItemRow = {
 }
 type GstMode = 'none' | 'percent18' | 'manual'
 const BILL_DRAFT_STORAGE_KEY = 'kapil-new-bill-draft-v2'
-type QuickPaymentRow = { id: string; date: string; amount: number; mode: 'Cash' | 'Bank'; note: string }
+type QuickPaymentRow = { id: string; date: string; amount: number; mode: 'Cash' | 'Bank'; note: string; standalone_draft?: string }
 type LastCustomerItemRate = { rate: number; mktRate: number; gstRate: number; date: string; billRef: string }
 type PBRecord = Record<string, unknown> & { id: string }
 const num = (v: unknown) => (Number.isFinite(Number(v ?? 0)) ? Number(v) : 0)
@@ -396,6 +396,7 @@ function NewBillPage() {
           amount: payment.amount,
           mode: payment.mode,
           note: payment.note || `Quick payment with bill ${bookNo}/${billNo}`,
+          standalone_draft: payment.standalone_draft,
         })),
         draftId: routeDraftId ?? loadedDraftId ?? undefined,
       })
@@ -405,6 +406,12 @@ function NewBillPage() {
         queryClient.invalidateQueries({ queryKey: ['transactions-page'] }),
         queryClient.invalidateQueries({ queryKey: ['customers-ledger'] }),
         queryClient.invalidateQueries({ queryKey: ['payment-ledger-context'] }),
+        ...(loadedDraftId || routeDraftId ? [
+          queryClient.invalidateQueries({ queryKey: ['pending-sales-bill-receipt-links'] }),
+          queryClient.invalidateQueries({ queryKey: ['payment-drafts-page'] }),
+          queryClient.invalidateQueries({ queryKey: ['payment-drafts-pending-count'] }),
+          queryClient.invalidateQueries({ queryKey: ['sales-payment-draft'] }),
+        ] : []),
         queryClient.invalidateQueries({ queryKey: ['next-bill-no'] }),
         queryClient.invalidateQueries({ queryKey: ['customer-auto-balance'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard-data'] }),
@@ -1073,6 +1080,7 @@ function NewBillPage() {
             amount: Number(row.amount || 0),
             mode: row.mode === 'Bank' ? 'Bank' : 'Cash',
             note: String(row.note || ''),
+            standalone_draft: String(row.standalone_draft || '') || undefined,
           }))
         return {
           ...draft,
@@ -1287,7 +1295,8 @@ function NewBillPage() {
         date: p.date ? String(p.date).slice(0, 10) : draftDate,
         amount: Number(p.amount || 0),
         mode: p.mode === 'Bank' ? 'Bank' : 'Cash',
-        note: String(p.note || '')
+        note: String(p.note || ''),
+        standalone_draft: String(p.standalone_draft || '') || undefined,
       })))
     } else {
       setQuickPayments([])

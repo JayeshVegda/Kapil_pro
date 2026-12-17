@@ -18,7 +18,7 @@ import {
   BillChitty,
 } from '@/components/suppliers/bill-chitty'
 import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-bill-presentation'
-import { AddBardanModal, CancelBillModal, RecordPaymentModal, SettleToNilModal } from '@/components/suppliers/bill-modals'
+import { ManageBardanModal, CancelBillModal, RecordPaymentModal, SettleToNilModal } from '@/components/suppliers/bill-modals'
 import { purchaseBillQueryOptions, purchaseBillsQueryOptions, supplierContextQueryOptions } from '@/data/purchase-queries'
 import { formatFullDate } from '@/lib/date'
 import { exportNodeAsJpg } from '@/lib/image-export'
@@ -215,7 +215,7 @@ function PrintPurchaseBillsPage() {
       </section>
 
       {/* Modals */}
-      {modal === 'bardan' && selected && <AddBardanModal billId={selected.id} onClose={() => setModal(null)} />}
+      {modal === 'bardan' && selected && <ManageBardanModal billId={selected.id} onClose={() => setModal(null)} />}
       {modal === 'payment' && selected && (
         <RecordPaymentModal
           supplierId={selected.supplierId}

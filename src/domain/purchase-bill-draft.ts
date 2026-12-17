@@ -7,7 +7,7 @@ const positiveInteger = z.number().int().safe().positive()
 const signedInteger = z.number().int().safe()
 const businessDate = z.iso.date()
 
-export type PurchaseMaster = { id: string; name: string; aliases?: string; active?: boolean }
+export type PurchaseMaster = { legacyIds?: string[]; id: string; name: string; aliases?: string; active?: boolean }
 const matchKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase()
 
 export function normalizePurchaseAliases(raw: string, primaryName: string): string {
@@ -27,7 +27,7 @@ export function normalizePurchaseAliases(raw: string, primaryName: string): stri
 export function matchPurchaseMaster<T extends PurchaseMaster>(name: string, id: string | undefined, masters: T[]): T | null {
   const matches = masters.filter((master) => master.active !== false &&
     (matchKey(master.name) === matchKey(name) || master.aliases?.split(/[,\n]/).some((alias) => matchKey(alias) === matchKey(name))))
-  if (id) return matches.find((master) => master.id === id) ?? null
+  if (id) return matches.find((master) => master.id === id || master.legacyIds?.includes(id)) ?? null
   return matches.length === 1 ? matches[0] : null
 }
 
@@ -83,6 +83,7 @@ export const purchaseBillDraftPayloadV1 = z.strictObject({
   })).optional(),
   bardan: z.array(z.strictObject({
     bardan_g: positiveInteger,
+    bag_count: positiveInteger.optional(),
     rate_line_index: nonnegativeInteger.optional(),
     rate_milli: nonnegativeInteger,
     method: z.enum(['deduct', 'in_kind', 'cash_back', 'advance']),
@@ -122,7 +123,7 @@ export const purchaseBillDraftPayloadV2 = z.strictObject({
     amount_rs: decimal, note: z.string().optional(),
   })).optional(),
   bardan: z.array(z.strictObject({
-    weight_kg: decimal, rate_line_index: nonnegativeInteger.optional(),
+    weight_kg: decimal, bag_count: positiveInteger.optional(), rate_line_index: nonnegativeInteger.optional(),
     rate_rs_per_kg: decimal, method: z.enum(['deduct', 'in_kind', 'cash_back', 'advance']),
     credit_rs: decimal.optional(), cash_amount_rs: decimal.optional(),
     date: businessDate.optional(), note: z.string().optional(),
@@ -199,7 +200,7 @@ export function parsePurchaseBillDraft(schemaVersion: unknown, payload: unknown)
       adjustments: p.adjustments?.map((a, i) => ({ type: a.type, amount_paise: parsePurchaseDecimal(a.amount_rs, 2, `Adjustment ${i + 1}`), note: a.note })),
       bardan: p.bardan?.map((b, i) => ({
         bardan_g: parsePurchaseDecimal(b.weight_kg, 3, `Bardan ${i + 1} weight`),
-        rate_line_index: b.rate_line_index, rate_milli: parsePurchaseDecimal(b.rate_rs_per_kg, 3, `Bardan ${i + 1} rate`),
+        bag_count: b.bag_count, rate_line_index: b.rate_line_index, rate_milli: parsePurchaseDecimal(b.rate_rs_per_kg, 3, `Bardan ${i + 1} rate`),
         method: b.method, credit_paise: b.credit_rs == null ? undefined : parsePurchaseDecimal(b.credit_rs, 2, `Bardan ${i + 1} credit`),
         cash_amount_paise: b.cash_amount_rs == null ? undefined : parsePurchaseDecimal(b.cash_amount_rs, 2, `Bardan ${i + 1} cash`),
         date: b.date, note: b.note,

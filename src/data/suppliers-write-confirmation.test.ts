@@ -5,7 +5,7 @@ vi.mock('@/data/pocketbase', () => ({
   pb: { collection: mocks.collection, createBatch: mocks.createBatch, baseUrl: 'http://test.invalid', authStore: { record: { id: 'test-user' } } },
 }))
 
-import { addPurchaseBardanEntry, createPurchaseBill, createSupplierPayment, loadPurchaseBill, updatePurchaseBill } from './suppliers'
+import { addPurchaseBardanEntry, createPurchaseBill, createSupplierPayment, loadPurchaseBill, updatePurchaseBill, updatePurchaseBardanEntry, voidPurchaseBardanEntry } from './suppliers'
 import { computeSupplierSettlement } from '@/domain/supplier-settlement'
 
 type Row = Record<string, unknown> & { id: string }
@@ -47,7 +47,10 @@ beforeEach(() => {
       if (!row) throw Object.assign(new Error('Not found'), { status: 404 })
       return row
     },
-    getFullList: async () => [...table(name).values()],
+    getFullList: async (options?: { filter?: string }) => {
+      const bill = /bill = "([^"]+)"/.exec(options?.filter ?? '')?.[1]
+      return [...table(name).values()].filter((row) => !bill || row.bill === bill)
+    },
     update: async (id: string, payload: Record<string, unknown>) => {
       const row = { ...table(name).get(id), ...payload, id }
       table(name).set(id, row)
@@ -196,7 +199,8 @@ describe('supplier write confirmation', () => {
       const saved = await createPurchaseBill(input)
       expect([...table('supplier_payments').values()].filter((row) => row.kind === 'bardan_advance' && row.pool === pool)).toHaveLength(1)
       const later = await createPurchaseBill({ ...billInput, pool, taxMode, gstRateBp: input.gstRateBp, inNo: `IN-${pool}-2` })
-      await addPurchaseBardanEntry({ billId: later.id, bardanG: 1000, rateMilli: 800000, method: 'advance', creditPaise: 20000 })
+      const [line] = (await loadPurchaseBill(later.id)).lines
+      await addPurchaseBardanEntry({ billId: later.id, rateLineId: line.id, bardanG: 250, rateMilli: 800000, method: 'advance' })
       const position = (billId: string) => {
         const bill = table('purchase_bills').get(billId)!
         const payments = [...table('supplier_payments').values()].filter((row) => row.pool === pool && row.kind === 'bardan_advance')
@@ -217,8 +221,9 @@ describe('supplier write confirmation', () => {
 
   it('bardan returns its committed record without a dependent read', async () => {
     table('purchase_bills').set('bill1', { id: 'bill1', supplier: 'supplier1', pool: 'kacha', date: '2026-04-12', in_no: 'IN-001' })
+    table('purchase_bill_lines').set('line1', { id: 'line1', bill: 'bill1', weight_g: 1000, rate_milli: 800000, amount_paise: 80000 })
 
-    const saved = await addPurchaseBardanEntry({ billId: 'bill1', bardanG: 1000, rateMilli: 800000, method: 'deduct', creditPaise: 80000 })
+    const saved = await addPurchaseBardanEntry({ billId: 'bill1', rateLineId: 'line1', bardanG: 1000, rateMilli: 800000, method: 'deduct', creditPaise: 80000 })
 
     expect(saved.creditPaise).toBe(80000)
     expect(readCalls).toBe(1)
@@ -262,7 +267,8 @@ describe('supplier write confirmation', () => {
 
   it('uncertain bardan advance retries do not duplicate the generated payment', async () => {
     table('purchase_bills').set('bill1', { id: 'bill1', supplier: 'supplier1', pool: 'kacha', date: '2026-04-12', in_no: 'IN-001' })
-    const input = { billId: 'bill1', bardanG: 1000, rateMilli: 800000, method: 'advance', creditPaise: 80000 }
+    table('purchase_bill_lines').set('line1', { id: 'line1', bill: 'bill1', weight_g: 1000, rate_milli: 800000, amount_paise: 80000 })
+    const input = { billId: 'bill1', rateLineId: 'line1', bardanG: 1000, rateMilli: 800000, method: 'advance', creditPaise: 80000 }
     responseLost = true
 
     const saved = await addPurchaseBardanEntry(input)
@@ -271,6 +277,24 @@ describe('supplier write confirmation', () => {
     expect(table('purchase_bardan').size).toBe(1)
     expect(table('supplier_payments').size).toBe(1)
     expect(sendCalls).toBe(1)
+  })
+
+  it('edits a Bardan advance in place and voids its credit and settlement together', async () => {
+    const bill = await createPurchaseBill({ ...billInput, lines: billInput.lines.map((line) => ({ ...line, receiptMemo: '12 bags' })) })
+    const [line] = (await loadPurchaseBill(bill.id)).lines
+    const input = { billId: bill.id, rateLineId: line.id, bardanG: 250, bagCount: 3, rateMilli: 800000, method: 'advance' }
+    const entry = await addPurchaseBardanEntry(input)
+    const edited = await updatePurchaseBardanEntry(entry.id, { ...input, bagCount: 6, bardanG: 500 })
+    expect(edited.bagCount).toBe(6)
+    expect(edited.advancePaymentId).toBe(entry.advancePaymentId)
+    expect(table('supplier_payments').get(edited.advancePaymentId!)?.amount_paise).toBe(40000)
+    expect(table('supplier_payments').size).toBe(1)
+    await expect(addPurchaseBardanEntry({ ...input, bagCount: 7 })).rejects.toThrow(/exceeds the available bags/)
+    await voidPurchaseBardanEntry(bill.id, entry.id, 'Wrong settlement')
+    const detail = await loadPurchaseBill(bill.id)
+    expect(detail.bardan).toEqual([])
+    expect(detail.voidedBardan?.[0]).toMatchObject({ id: entry.id, cancelReason: 'Wrong settlement' })
+    expect(table('supplier_payments').get(edited.advancePaymentId!)?.cancelled).toBe(true)
   })
 
   it('pending confirmation survives a data-module reload', async () => {

@@ -41,7 +41,7 @@ export function readMusePurchaseLedger(databasePath: string, asOf: string) {
       adjustments: rows('purchase_bill_adjustments').map(mapAdjustment), bardan: asOfOnly(rows('purchase_bardan').map(mapBardan)),
       payments: asOfOnly(rows('supplier_payments').map(mapPayment)), allocations: rows('supplier_payment_allocations').map(mapAllocation),
     }, asOf)
-    return { ...model, items: rows('purchase_items').map(mapItem), asOf }
+    return { ...model, items: rows('purchase_items').map(mapItem).filter((item) => !item.mergedInto), asOf }
   } finally { db.close() }
 }
 

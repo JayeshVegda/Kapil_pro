@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { calculateCastingCost } from './casting-calculations'
+import { calculateCastingCost, calculateCastingReadyEstimate, castingOverheadPreview, normalizeCastingReadyOverrides } from './casting-calculations'
 
 it('uses the chitty Brass rate for new ready cost and keeps the historical formula', () => {
   const input = {
@@ -24,4 +24,32 @@ it('uses the chitty Brass rate for new ready cost and keeps the historical formu
   const noBrass = calculateCastingCost({ ...input, formulaVersion: 2, batches: [{ ...input.batches[0], inputs: [{ materialName: 'Lead', qty: 100, rate: 200 }] }] })
   expect(noBrass.brassRatePerKg).toBe(0)
   expect(noBrass.baravoCostPerKg).toBe(0)
+})
+
+it('recalculates automatic Baravo from manual brass and never doubles typed contributions again', () => {
+  const actual = { metalCostPerKg: 702.92, brassRatePerKg: 770, coalCostPerKg: 12.855, workerCostPerKg: 10.715 }
+  const preview = calculateCastingReadyEstimate(actual, { brass: 800 })
+  expect(preview.baravo).toBeCloseTo(112)
+  expect(preview.finalProductCostPerKg).toBeCloseTo(862.06)
+  const manual = calculateCastingReadyEstimate(actual, { metal: 710, brass: 800, baravo: 100, coal: 0, worker: 20 })
+  expect(manual.finalProductCostPerKg).toBe(830)
+  expect(normalizeCastingReadyOverrides({ metal: -1, brass: '800', coal: 0, baravo: Infinity })).toEqual({ coal: 0 })
+})
+
+it('keeps furnace value, weighted rate and wire cost unchanged when ready rates are overridden', () => {
+  const input = { batches: [{ batchNumber: 1, wireOut: 15, mel: 0, inputs: [
+    { materialName: 'Brass', qty: 10, rate: 770 }, { materialName: 'Lead', qty: 5, rate: 520 },
+  ] }] }
+  const automatic = calculateCastingCost(input)
+  const manual = calculateCastingCost({ ...input, readyCostOverrides: { metal: 710, baravo: 103, coal: 25, worker: 20 } })
+  expect(manual).toMatchObject({ totalInputKg: 15, totalInputCost: 10300, finalProductCostPerKg: 858 })
+  expect(manual.metalCostPerKg).toBe(10300 / 15)
+  expect(manual.finalCastingCostPerKg).toBe(automatic.finalCastingCostPerKg)
+})
+
+it('uses last-log rates only until wire-out is known and honours a deliberate zero', () => {
+  expect(castingOverheadPreview(0, 0, 12.85)).toEqual({ rate: 12.85, fromLast: true })
+  expect(castingOverheadPreview(10, 100, 12.85)).toEqual({ rate: 10, fromLast: false })
+  expect(castingOverheadPreview(0, 0, 12.85, true)).toEqual({ rate: 0, fromLast: false })
+  expect(castingOverheadPreview(0, 0)).toEqual({ rate: undefined, fromLast: false })
 })

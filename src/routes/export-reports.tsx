@@ -1,6 +1,6 @@
 import { inputClass as baseInputClass } from '@/components/ui/form-control-classes'
 import { createFileRoute } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, BookOpen, Download, FileArchive, FileSpreadsheet, FileText, Gauge, ReceiptText, Users, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
@@ -10,6 +10,10 @@ import { ExportSurface } from '@/components/exports/export-surface'
 import { BillPrintLayout, BILL_PRINT_PAGE_WIDTH_CM, type BillPrintLayoutProps } from '@/components/billing/bill-print-layout'
 import { buildBackupSnapshot, type BackupSnapshot } from '@/data/backup'
 import { pb } from '@/data/pocketbase'
+import { loadCastingSessions } from '@/data/casting'
+import { purchaseReadModelQueryOptions } from '@/data/purchase-queries'
+import { buildMonthlyChittyReport } from '@/domain/monthly-chitty-report'
+import { useModules } from '@/lib/use-module-settings'
 import { calculateBillTotalFromBase } from '@/domain/billing-calculations'
 import { getBillingUnit, isGasBillingItem } from '@/domain/billing-modes'
 import { isOnOrBeforeDay } from '@/domain/financial-math'
@@ -111,6 +115,10 @@ function ExportReportsPage() {
   const [salesGroupBy, setSalesGroupBy] = useState<SalesGroupBy>('bill')
   const [outstandingStatus, setOutstandingStatus] = useState<OutstandingStatus>('positive')
   const [statusText, setStatusText] = useState('')
+  const [monthlyPdfBusy, setMonthlyPdfBusy] = useState<'report' | 'chitties' | null>(null)
+  const queryClient = useQueryClient()
+  const modules = useModules()
+  const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
 
   const optionsQuery = useQuery({
     queryKey: ['export-reports-options'],
@@ -144,7 +152,7 @@ function ExportReportsPage() {
     setPartyId((current) => current || reportDefaults.customerId)
     setMonth((current) => current === today.slice(0, 7) ? reportDefaults.month : current)
   }, [reportDefaults, today])
-  const monthlyReport = useMemo(() => normalizedReportData ? buildMonthlyExportReport({ month, ...normalizedReportData }) : null, [month, normalizedReportData])
+  const monthlyReport = useMemo(() => normalizedReportData && validMonth ? buildMonthlyExportReport({ month, ...normalizedReportData }) : null, [month, normalizedReportData, validMonth])
   const salesReport = useMemo(() => normalizedReportData ? buildSalesExportReport({
     from: dateRange.start,
     to: dateRange.end,
@@ -286,24 +294,37 @@ function ExportReportsPage() {
     setStatusText(`Book ${bookNo} ZIP downloaded with ${bills.length} Print Bill JPG/PDF files.`)
   }
 
-  async function downloadMonthlyPdf() {
-    if (!monthlyReport) return
-    const doc = await createReportPdf(
-      `Monthly Report · ${formatMonthYear(monthlyReport.month)}`,
-      'Kapil Products · selling and collection performance',
-      ['Date', 'Invoice Sales', 'Collections', 'Gas Kg', 'Sell Rate', 'Market', 'Premium'],
-      monthlyReport.dailyRows.map((row) => [
-        formatFullDate(row.date),
-        formatInrInteger(row.invoiceSales),
-        formatInrInteger(row.collections),
-        formatNumber(row.gasKg),
-        formatOptionalRate(row.sellingRate),
-        formatOptionalRate(row.marketRate),
-        formatOptionalSignedRate(row.premiumPerKg),
-      ]),
-      monthlySummaryCards(monthlyReport.summary),
-    )
-    doc.save(`monthly-report-${monthlyReport.month}.pdf`)
+  async function downloadMonthlyPdf(kind: 'report' | 'chitties') {
+    if (!validMonth || !normalizedReportData || !snapshot || modules.isLoading || monthlyPdfBusy) return
+    setMonthlyPdfBusy(kind)
+    setStatusText(kind === 'chitties' ? 'Preparing chitty copies…' : 'Preparing the monthly report…')
+    try {
+      const { start, end } = monthBounds(month)
+      const [purchase, casting, { createMonthlyChittyPdf }] = await Promise.all([
+        modules.purchaseEnabled ? queryClient.fetchQuery(purchaseReadModelQueryOptions()) : undefined,
+        modules.castingEnabled ? loadCastingSessions({ from: start, to: `${end} 23:59:59.999Z` }) : undefined,
+        import('@/lib/exports/pdf-engine'),
+      ])
+      const report = buildMonthlyChittyReport({ month, sales: normalizedReportData, purchase, casting })
+      if (kind === 'chitties') {
+        const { monthlyChittyRenderer } = await import('@/lib/exports/monthly-print-chitties')
+        const render = monthlyChittyRenderer(snapshot, purchase, casting)
+        const doc = await createMonthlyChittyPdf(report, async (entry, index) => {
+          setStatusText(`Rendering ${entry.module.toLowerCase()} chitties · ${index + 1} of ${report.chitties.length}…`)
+          return render(entry)
+        })
+        doc.save(`monthly-chitties-${month}.pdf`)
+        setStatusText(`Downloaded ${report.chitties.length} chitties for ${formatMonthYear(month)}.`)
+      } else {
+        const doc = await createMonthlyChittyPdf(report)
+        doc.save(`monthly-report-${month}.pdf`)
+        setStatusText(`Downloaded the ${formatMonthYear(month)} monthly report.`)
+      }
+    } catch {
+      setStatusText('The monthly PDF could not be generated. Check the connection and try again.')
+    } finally {
+      setMonthlyPdfBusy(null)
+    }
   }
 
   async function downloadMonthlyExcel() {
@@ -417,8 +438,8 @@ function ExportReportsPage() {
           {reportKind === 'monthly' ? (
             <ReportWorkspace
               eyebrow="Monthly report"
-              title={monthlyReport ? formatMonthYear(monthlyReport.month) : 'Monthly selling report'}
-              subtitle="A shareable view of sales, collections, gas volume, and selling rate."
+              title={monthlyReport ? formatMonthYear(monthlyReport.month) : 'Monthly report'}
+              subtitle="Download the month’s balances, registers and analysis. Download the original chitties separately."
               filters={
                 <Field label="Month">
                   <input className={inputClass} type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
@@ -426,13 +447,15 @@ function ExportReportsPage() {
               }
               actions={
                 <>
-                  <button type="button" className={primaryButtonClass} onClick={() => void downloadMonthlyPdf()} disabled={!monthlyReport || monthlyReport.dailyRows.length === 0}><FileText size={14} /> PDF</button>
+                  <button type="button" className={primaryButtonClass} onClick={() => void downloadMonthlyPdf('report')} disabled={!monthlyReport || modules.isLoading || Boolean(monthlyPdfBusy)}><FileText size={14} /> {monthlyPdfBusy === 'report' ? 'Preparing PDF…' : 'Monthly PDF'}</button>
+                  <button type="button" className={secondaryButtonClass} onClick={() => void downloadMonthlyPdf('chitties')} disabled={!monthlyReport || modules.isLoading || Boolean(monthlyPdfBusy)}><ReceiptText size={14} /> {monthlyPdfBusy === 'chitties' ? 'Preparing chitties…' : 'Chitties PDF'}</button>
                   <button type="button" className={secondaryButtonClass} onClick={() => void downloadMonthlyExcel()} disabled={!monthlyReport}><FileSpreadsheet size={14} /> Excel</button>
                   <button type="button" className={secondaryButtonClass} onClick={() => void downloadMonthlyCsvPackage()} disabled={!monthlyReport}><FileArchive size={14} /> CSV package</button>
                 </>
               }
               summary={monthlyReport ? monthlySummaryCards(monthlyReport.summary) : []}
             >
+              <p className="mb-3 text-xs text-muted-foreground">The preview and spreadsheet exports cover Sales. The PDF also includes enabled Purchase and Casting modules.</p>
               {monthlyReport ? <MonthlyReportPreview report={monthlyReport} /> : <PreviewEmpty>Preparing the monthly report...</PreviewEmpty>}
             </ReportWorkspace>
           ) : null}
@@ -540,7 +563,7 @@ function CommonPeriodFilters({ datePreset, setDatePreset, month, setMonth, fromD
 function DocumentStudioHeader({ reportKind, onChange }: { reportKind: ReportKind; onChange: (kind: ReportKind) => void }) {
   const tabs: Array<{ id: Exclude<ReportKind, 'book'>; label: string; detail: string; icon: ReactNode }> = [
     { id: 'party', label: 'Party Statement', detail: 'Customer ledger', icon: <Users size={16} /> },
-    { id: 'monthly', label: 'Monthly Summary', detail: 'Selling performance', icon: <BarChart3 size={16} /> },
+    { id: 'monthly', label: 'Monthly Summary', detail: 'Overview, analysis and chitties', icon: <BarChart3 size={16} /> },
     { id: 'sales', label: 'Sales Register', detail: 'Invoice and item detail', icon: <ReceiptText size={16} /> },
     { id: 'rates', label: 'Rate Analysis', detail: 'Sell vs market', icon: <Gauge size={16} /> },
     { id: 'outstanding', label: 'Outstanding', detail: 'Party balances', icon: <WalletCards size={16} /> },
@@ -1408,7 +1431,7 @@ function normalizeReportData(snapshot: BackupSnapshot): { customers: ExportCusto
   const customerNameById = new Map(snapshot.data.customers.map((customer) => [customer.id, displayCustomer(customer)]))
   const items = snapshot.data.items.map((item) => ({ id: item.id, name: String(item.name ?? ''), type: String(item.type ?? '') || 'gas', unit: String(item.unit ?? '') }))
   return {
-    customers: snapshot.data.customers.map((customer) => ({ id: customer.id, name: displayCustomer(customer), active: customer.active !== false, openingBalance: num(customer.opening_balance) })),
+    customers: snapshot.data.customers.map((customer) => ({ id: customer.id, name: displayCustomer(customer), active: customer.active !== false, openingBalance: num(customer.opening_balance), openingBalanceDate: datePart(customer.opening_balance_date) })),
     items,
     bills: snapshot.data.bills.map((bill) => ({
       id: bill.id,

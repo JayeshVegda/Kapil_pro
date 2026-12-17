@@ -1,7 +1,7 @@
 import { calculateBillTotalFromBase } from '@/domain/billing-calculations'
 import { buildGasSalesReport, type GasSalesGroup } from '@/domain/gas-sales-reporting'
 
-export type ExportCustomer = { id: string; name: string; active?: boolean; openingBalance?: number }
+export type ExportCustomer = { id: string; name: string; active?: boolean; openingBalance?: number; openingBalanceDate?: string }
 export type ExportItem = { id: string; name: string; type: string; unit?: string }
 export type ExportBill = {
   id: string

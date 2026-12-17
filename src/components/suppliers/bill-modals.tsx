@@ -8,10 +8,13 @@ import {
   cancelPurchaseBill,
   cancelSupplierPayment,
   createSupplierPayment,
+  updatePurchaseBardanEntry,
+  voidPurchaseBardanEntry,
+  type PurchaseBardanView,
 } from '@/data/suppliers'
 import { purchaseBillQueryOptions, supplierContextQueryOptions, supplierPaymentsQueryOptions } from '@/data/purchase-queries'
 import { validateManualPins } from '@/domain/supplier-settlement'
-import { computeBillNet } from '@/domain/supplier-purchases'
+import { computeBillNet, PURCHASE_BARDAN_METHODS } from '@/domain/supplier-purchases'
 import { buildSupplierPaymentWorkflow, prepareSupplierPaymentInput, type SupplierPaymentDraft } from '@/domain/supplier-payment-workflow'
 import { SUPPLIER_PAYMENT_MODES, supplierPaymentNeedsReference, type SupplierPaymentMode } from '@/domain/supplier-payment-modes'
 import { lineAmountPaise, rupeesToPaise } from '@/domain/supplier-units'
@@ -21,6 +24,7 @@ import { formatPaiseInr } from '@/lib/inr-format'
 import { PaymentAmountInput } from '@/components/ui/payment-amount-input'
 import { PurchaseDialog, PurchaseReadNotice } from './purchase-dialog'
 import { getPurchaseReadState, requirePurchaseRecord } from './purchase-read-state'
+import { buttonClass } from '@/components/ui/form-control-classes'
 import type { MusePurchaseAction } from '@/domain/muse-purchase-actions'
 
 const MODAL_INPUT =
@@ -36,15 +40,15 @@ function ErrorText({ error }: { error?: string }) {
 // Add Bardan
 // ---------------------------------------------------------------------------
 
-export function AddBardanModal({ billId, onClose, draft }: { billId: string; onClose: () => void; draft?: Extract<MusePurchaseAction, { kind: 'bardan' }> & { id: string } }) {
+export function AddBardanModal({ billId, onClose, draft, entry }: { billId: string; onClose: () => void; entry?: PurchaseBardanView; draft?: Extract<MusePurchaseAction, { kind: 'bardan' }> & { id: string } }) {
   const queryClient = useQueryClient()
-  const [kgStr, setKgStr] = useState(draft ? String(draft.weightG / 1000) : '')
-  const [method, setMethod] = useState<'deduct' | 'in_kind' | 'cash_back' | 'advance'>(draft?.method ?? 'deduct')
-  const [lineId, setLineId] = useState(draft?.lineId ?? '')
-  const [bagCountText, setBagCountText] = useState<string | null>(draft ? String(draft.bagCount) : null)
-  const [date, setDate] = useState(draft?.date ?? '')
-  const [note, setNote] = useState('')
-  const [cashStr, setCashStr] = useState('')
+  const [kgStr, setKgStr] = useState(draft ? String(draft.weightG / 1000) : entry ? String(entry.bardanG / 1000) : '')
+  const [method, setMethod] = useState<(typeof PURCHASE_BARDAN_METHODS)[number]>(draft?.method ?? PURCHASE_BARDAN_METHODS.find((method) => method === entry?.method) ?? 'deduct')
+  const [lineId, setLineId] = useState(draft?.lineId ?? entry?.rateLineId ?? '')
+  const [bagCountText, setBagCountText] = useState<string | null>(draft ? String(draft.bagCount) : entry ? String(entry.bagCount ?? '') : null)
+  const [date, setDate] = useState(draft?.date ?? entry?.date ?? getLocalIsoDate())
+  const [note, setNote] = useState(entry?.note ?? '')
+  const [cashStr, setCashStr] = useState(entry?.cashAmountPaise ? String(entry.cashAmountPaise / 100) : '')
   const [errorText, setErrorText] = useState('')
   const [confirming, setConfirming] = useState(false)
 
@@ -53,37 +57,41 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
   const bill = billState.status === 'ready' ? billState.record : null
   const lines = bill?.lines ?? []
   const expectedLines = lines.filter((line) => purchaseReceiptBagCount(line.receiptMemo) > 0)
-  const pendingLines = expectedLines.filter((line) => remainingPurchaseBags(line, bill?.bardan ?? []) > 0)
+  const otherEntries = (bill?.bardan ?? []).filter((row) => row.id !== entry?.id)
+  const pendingLines = expectedLines.filter((line) => remainingPurchaseBags(line, otherEntries) > 0)
   const selectedLine = lines.find((l) => l.id === lineId) ?? (pendingLines.length === 1 ? pendingLines[0] : lines.length === 1 ? lines[0] : undefined)
   const expectedCount = purchaseReceiptBagCount(selectedLine?.receiptMemo)
-  const remainingBags = selectedLine ? remainingPurchaseBags(selectedLine, bill?.bardan ?? []) : 0
+  const remainingBags = selectedLine ? remainingPurchaseBags(selectedLine, otherEntries) : 0
   const bagCount = bagCountText === null ? remainingBags : purchaseReceiptBagCount(bagCountText)
   const grams = /^\d{1,9}(?:\.\d{1,3})?$/.test(kgStr.trim()) ? Math.round(Number(kgStr) * 1000) : 0
-  const creditPaise = method === 'deduct' || method === 'advance' ? lineAmountPaise(grams, selectedLine?.rateMilli ?? 0) : 0
-  const cashPaise = method === 'cash_back' ? rupeesToPaise(parseFloat(cashStr) || 0) : 0
+  const rateMilli = entry && selectedLine?.id === entry.rateLineId && method === entry.method ? entry.rateMilli : selectedLine?.rateMilli ?? 0
+  const creditPaise = method === 'deduct' || method === 'advance' ? lineAmountPaise(grams, rateMilli) : 0
+  const cashPaise = method === 'cash_back' && /^\d{1,10}(?:\.\d{1,2})?$/.test(cashStr.trim()) ? rupeesToPaise(Number(cashStr)) : 0
   const needsRate = method === 'deduct' || method === 'advance'
-  const canSave = Boolean(bill && !bill.bill.cancelled && grams > 0 && (!needsRate || (selectedLine && creditPaise > 0))
+  const canSave = Boolean(bill && !bill.bill.cancelled && selectedLine && grams > 0 && (!needsRate || creditPaise > 0) && (method !== 'cash_back' || cashPaise > 0) && (!bagCountText?.trim() || bagCount > 0)
     && (!expectedCount || (bagCount > 0 && bagCount <= remainingBags)))
-  const revisedNet = bill && method === 'deduct' ? computeBillNet(lines, bill.adjustments, [...bill.bardan, { method, creditPaise, cashAmountPaise: 0 }], bill.bill.taxMode, bill.bill.gstRateBp).netPaise : null
+  const revisedNet = bill && method === 'deduct' ? computeBillNet(lines, bill.adjustments, [...otherEntries, { method, creditPaise, cashAmountPaise: 0 }], bill.bill.taxMode, bill.bill.gstRateBp).netPaise : null
 
   const addMutation = useMutation({
     mutationFn: async () => {
       const currentBill = requirePurchaseRecord(billState, 'Bill')
       if (grams <= 0) throw new Error('Enter a valid bardan weight in kg.')
-      if (!canSave) throw new Error('Choose a bill line with a valid bardan rate.')
-      await addPurchaseBardanEntry({
+      if (!canSave) throw new Error('Check the Bardan item, bag count, rate and amount.')
+      const input = {
         actionDraftId: draft?.id,
         billId: currentBill.bill.id,
         bardanG: grams,
         bagCount: bagCount || undefined,
         rateLineId: selectedLine?.id,
-        rateMilli: selectedLine?.rateMilli ?? 0,
+        rateMilli,
         method,
         creditPaise,
         cashAmountPaise: cashPaise,
         date: date || currentBill.bill.date,
         note: note.trim(),
-      })
+      }
+      if (entry) await updatePurchaseBardanEntry(entry.id, input, entry.revision ?? 0)
+      else await addPurchaseBardanEntry(input)
       return currentBill.bill.supplierId
     },
     onSuccess: async (supplierId) => {
@@ -95,7 +103,7 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
 
   return (
     <PurchaseDialog
-      title="Add Bardan"
+      title={entry ? 'Edit Bardan' : 'Add Bardan'}
       onClose={onClose}
       onSubmit={() => {
         if (!canSave || addMutation.isPending) return
@@ -109,7 +117,7 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
       }}
       canSubmit={canSave}
       submitting={addMutation.isPending}
-      submitLabel={confirming ? 'Confirm Bardan' : 'Review Bardan'}
+      submitLabel={confirming ? (entry ? 'Update Bardan' : 'Confirm Bardan') : 'Review Bardan'}
     >
       {!bill ? (
         <PurchaseReadNotice state={billState} subject="Bill" />
@@ -119,7 +127,7 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
           <fieldset disabled={confirming} className="space-y-2">
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1"><span className={MODAL_LABEL}>Bags{expectedCount > 0 ? ` (${remainingBags} remaining)` : ''}</span>
-              <input className={MODAL_INPUT} inputMode="numeric" value={bagCountText ?? (remainingBags || '')} readOnly={!expectedCount && !draft} placeholder="Not recorded" onChange={(event) => setBagCountText(event.target.value)} />
+              <input className={MODAL_INPUT} inputMode="numeric" value={bagCountText ?? (remainingBags || '')} placeholder="Not recorded" onChange={(event) => setBagCountText(event.target.value)} />
             </label>
             <label className="flex flex-col gap-1">
               <span className={MODAL_LABEL}>Bardan Weight (kg)</span>
@@ -133,7 +141,7 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
               </select>
             </label>
           </div>
-          <details className="text-xs text-slate-600">
+          <details open={entry ? true : undefined} className="text-xs text-slate-600">
           <summary className="cursor-pointer py-1">More options</summary>
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
@@ -166,7 +174,7 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
           <p className="rounded-md border border-blue-100 bg-blue-50/60 px-2.5 py-1.5 text-xs text-slate-700">
             {method === 'deduct' && (
               <>
-                {grams / 1000} kg × ₹{(selectedLine?.rateMilli ?? 0) / 1000}/kg = <strong className="font-mono">{formatPaiseInr(creditPaise)}</strong>
+                {grams / 1000} kg × ₹{rateMilli / 1000}/kg = <strong className="font-mono">{formatPaiseInr(creditPaise)}</strong>
                 {revisedNet !== null && <span className="block">Revised bill net {formatPaiseInr(revisedNet)}</span>}
               </>
             )}
@@ -194,6 +202,62 @@ export function AddBardanModal({ billId, onClose, draft }: { billId: string; onC
 // ---------------------------------------------------------------------------
 
 export type PaymentPinTarget = { billId: string; inNo: string; duePaise: number }
+
+const bardanMethodLabels: Record<string, string> = {
+  deduct: 'Bill deduction', in_kind: 'In kind', cash_back: 'Cash memo', advance: 'Supplier credit',
+}
+
+export function ManageBardanModal({ billId, onClose }: { billId: string; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const billQuery = useQuery(purchaseBillQueryOptions(billId))
+  const billState = getPurchaseReadState(billQuery, billQuery.data?.bill.id === billId ? billQuery.data : null)
+  const bill = billState.status === 'ready' ? billState.record : null
+  const [editor, setEditor] = useState<PurchaseBardanView | 'new' | null>(null)
+  const [voidEntry, setVoidEntry] = useState<PurchaseBardanView | null>(null)
+  const [reason, setReason] = useState('')
+  const voidMutation = useMutation({
+    mutationFn: (entry: PurchaseBardanView) => voidPurchaseBardanEntry(billId, entry.id, reason, entry.revision ?? 0),
+    onSuccess: async () => {
+      if (bill) await invalidateAfterSupplierPurchaseWrite(queryClient, bill.bill.supplierId)
+      setVoidEntry(null)
+    },
+  })
+  if (editor) return <AddBardanModal billId={billId} entry={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)} />
+  if (voidEntry) return (
+    <PurchaseDialog title="Void Bardan" tone="danger" onClose={() => setVoidEntry(null)} onSubmit={() => voidMutation.mutate(voidEntry)}
+      canSubmit={reason.trim().length > 0} submitting={voidMutation.isPending} submitLabel="Void Bardan">
+      <p className="text-sm">Voiding reverses this settlement and any linked supplier credit. The entry stays in history.</p>
+      <label className="block text-sm font-medium">Reason<input className={MODAL_INPUT} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+      {voidMutation.error && <ErrorText error={toUserMessage(voidMutation.error)} />}
+    </PurchaseDialog>
+  )
+  return (
+    <PurchaseDialog title="Manage Bardan" width="max-w-lg" onClose={onClose} onSubmit={() => setEditor('new')}
+      canSubmit={Boolean(bill && !bill.bill.cancelled)} submitting={false} submitLabel={bill?.bill.cancelled ? '' : 'Add Bardan'}>
+      {!bill ? <PurchaseReadNotice state={billState} subject="Bill" /> : (
+        <div className="max-h-[55vh] space-y-2 overflow-y-auto">
+          {!bill.bardan.length && !bill.voidedBardan?.length && <p className="text-sm text-muted-foreground">No Bardan settlements recorded.</p>}
+          {[...bill.bardan, ...(bill.voidedBardan ?? [])].map((entry) => (
+            <article key={entry.id} className="rounded-lg border border-border p-2.5 text-sm">
+              <div className="flex flex-wrap justify-between gap-2">
+                <strong>{bill.lines.find((line) => line.id === entry.rateLineId)?.itemName ?? 'Unassigned item'}</strong>
+                <span>{entry.cancelled ? 'Voided' : bardanMethodLabels[entry.method]}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">{formatFullDate(entry.date)} · {entry.bagCount ? `${entry.bagCount} bags` : 'Count unknown'} · {(entry.bardanG / 1000).toFixed(3)} kg
+                {entry.creditPaise > 0 || entry.cashAmountPaise > 0 ? ` · ${formatPaiseInr(entry.creditPaise || entry.cashAmountPaise)}` : ''}</p>
+              {entry.note && <p className="break-words text-xs">{entry.note}</p>}
+              {entry.cancelled && entry.cancelReason && <p className="break-words text-xs text-muted-foreground">Reason: {entry.cancelReason}</p>}
+              {!entry.cancelled && !bill.bill.cancelled && <div className="mt-2 flex gap-2">
+                <button type="button" className={buttonClass('secondary')} onClick={() => setEditor(entry)}>Edit</button>
+                <button type="button" className={buttonClass('secondary')} onClick={() => { voidMutation.reset(); setReason(''); setVoidEntry(entry) }}>Void</button>
+              </div>}
+            </article>
+          ))}
+        </div>
+      )}
+    </PurchaseDialog>
+  )
+}
 
 export function RecordPaymentModal({
   supplierId,

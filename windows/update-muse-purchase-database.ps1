@@ -11,7 +11,7 @@ $pbServiceName = 'KapilPocketBase'
 $caddyServiceName = 'KapilCaddy'
 $node = Join-Path $script:BinDir 'node\node.exe'
 $db = Join-Path $script:DataDir 'data.db'
-$migrations = @('1794640016_scope_purchase_payment_draft_reads.js', '1794640017_create_muse_purchase_action_drafts.js', '1794640018_muse_sales_draft_idempotency.js', '1794640019_link_muse_party_drafts.js', '1794640020_muse_review_and_party_creation.js')
+$migrations = @('1794640016_scope_purchase_payment_draft_reads.js', '1794640017_create_muse_purchase_action_drafts.js', '1794640018_muse_sales_draft_idempotency.js', '1794640019_link_muse_party_drafts.js', '1794640020_muse_review_and_party_creation.js', '1794640021_sales_attached_receipt_links.js', '1794640022_casting_ready_cost_overrides.js')
 Assert-KapilFile $node 'Bundled Node'
 Assert-KapilFile $db 'Kapil database'
 foreach ($file in $migrations) { Assert-KapilFile (Join-Path $script:ProjectRoot "pb_migrations\$file") 'Muse migration' }

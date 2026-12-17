@@ -54,6 +54,31 @@ describe('computeChittyTotals', () => {
 })
 
 describe('BillChitty UI standardization', () => {
+  it('uses a single set of material lines in compact print format without changing totals', () => {
+    const data = sampleData()
+    const html = renderToStaticMarkup(<BillChitty data={data} density="compact-print" />)
+    expect(html).toContain('purchase-compact-chitty')
+    expect(html).not.toContain('print-chitty')
+    expect(html).not.toContain('<table')
+    expect(html).toContain('BILL NET AMOUNT')
+    expect(html).toContain('BALANCE DUE')
+    expect(html).toContain(data.inNo)
+  })
+
+  it('shows the same Bardan and gross weights on a compact slip and the seven-column preview', () => {
+    const data = {
+      ...sampleData(), adjustments: [], paidRows: [], taxMode: 'none', gstRateBp: 0,
+      lines: [{ id: 'brass', itemName: 'Brass', weightG: 650_500, rateMilli: 780_000, amountPaise: 50_739_000, bardanText: '12 bags' }],
+      bardan: [{ rateLineId: 'brass', bardanG: 1500, rateMilli: 780_000, method: 'deduct', creditPaise: 117_000, cashAmountPaise: 0, date: '2026-11-01', note: '' }],
+    }
+    const table = renderToStaticMarkup(<BillChitty data={data} />)
+    expect(table).toMatch(/>Brass<.*>650\.500<.*>12<.*>1\.500<.*>649\.000<.*>₹780<.*>₹5,06,220\.00</)
+    const slip = renderToStaticMarkup(<BillChitty data={data} density="compact-print" />)
+    expect(slip).toContain('>649.000<')
+    expect(slip).toContain('>1.500<')
+    expect(slip).toContain('₹5,06,220.00')
+    expect(computeChittyTotals(data).netPaise).toBe(50_622_000)
+  })
   it('shows in-kind bardan as information without inventing a monetary deduction', () => {
     const data: BillChittyData = {
       ...sampleData(), taxMode: 'none', gstRateBp: 0, adjustments: [], paidRows: [],
@@ -70,7 +95,7 @@ describe('BillChitty UI standardization', () => {
 
   it('cash-back prints its cash memo without reducing the payable', () => {
     const data: BillChittyData = {
-      ...sampleData(), bardan: [{ bardanG: 1000, rateMilli: 800000, method: 'cash_back', creditPaise: 0, cashAmountPaise: 12000, date: '2026-11-01', note: '' }],
+      ...sampleData(), bardan: [{ rateLineIndex: 0, bardanG: 1000, rateMilli: 800000, method: 'cash_back', creditPaise: 0, cashAmountPaise: 12000, date: '2026-11-01', note: '' }],
     }
 
     const html = renderToStaticMarkup(<BillChitty data={data} />)
@@ -80,19 +105,17 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('₹8,000')
   })
 
-  it('explains bardan after the net and labels the deduction with a minus sign', () => {
+  it('shows an unassigned historical deduction without adding a separate Bardan group', () => {
     const html = renderToStaticMarkup(<BillChitty data={sampleData()} />)
-
-    expect(html).toContain('BARDAN')
-    expect(html.indexOf('BARDAN')).toBeGreaterThan(html.indexOf('BILL NET AMOUNT'))
-    expect(html).not.toContain('Bardan total')
-    expect(html).not.toContain('Included in bill net')
+    expect(html).toContain('Unassigned Bardan deduction')
+    expect(html).not.toContain('>BARDAN<')
+    expect(html).toContain('−₹300.00')
   })
 
   it('shows bardan advance once as an applied payment and separately as a memo', () => {
     const data: BillChittyData = {
       ...sampleData(),
-      bardan: [{ bardanG: 1000, rateMilli: 800000, method: 'advance', creditPaise: 80000, cashAmountPaise: 0, date: '2026-11-01', note: '' }],
+      bardan: [{ rateLineIndex: 0, bardanG: 1000, rateMilli: 800000, method: 'advance', creditPaise: 80000, cashAmountPaise: 0, date: '2026-11-01', note: '' }],
       paidRows: [{ date: '2026-11-01', mode: 'other', reference: 'Bardan advance', amountPaise: 80000, pinned: false }],
     }
 
@@ -124,24 +147,29 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('KACHA POOL')
   })
 
-  it('renders table with Bardan column between item description and weight', () => {
+  it('renders all requested columns in order', () => {
     const data = sampleData()
     data.lines[0].bardanText = '3 bags'
     const html = renderToStaticMarkup(<BillChitty data={data} />)
-    expect(html).toContain('>#<')
     expect(html).toContain('>Item<')
-    expect(html).toContain('>Bags<')
-    expect(html).toContain('>Gross weight<')
-    expect(html).toContain('>Rate<')
+    expect(html).toMatch(/>Item<.*>Total Wt<.*>Bardan<.*>B Less<.*>Chargeable Wt<.*>Rate<.*>Amount</)
     expect(html).toContain('>Amount<')
   })
 
-  it('hides an empty or zero Bardan column while keeping saved settlements', () => {
+  it('keeps the columns for a linked deduction even with no bag count', () => {
     const data = sampleData()
     data.lines[0].bardanText = '0 bags'
+    data.bardan[0].rateLineIndex = 0
     const html = renderToStaticMarkup(<BillChitty data={data} />)
-    expect(html).not.toContain('>Bags<')
-    expect(html).toContain('−₹300.00')
+    expect(html).toContain('>Bardan<')
+    expect(html).toContain('>3.000<')
+  })
+
+  it.each(['regular', 'compact-print'] as const)('hides Bardan fields on a receipt without Bardan (%s)', (density) => {
+    const data = { ...sampleData(), bardan: [] }
+    const html = renderToStaticMarkup(<BillChitty data={data} density={density} />)
+    expect(html).toContain('Total Wt')
+    expect(html).not.toMatch(/>Bardan[< ]|B Less|Chargeable Wt/)
   })
 
   it('renders material lines via table on tablet/desktop and a stacked list on phones with no horizontal scroll container', () => {
@@ -149,7 +177,7 @@ describe('BillChitty UI standardization', () => {
     // The former overflow-x-auto wrapper is banned on the paper chitty: it never scrolls horizontally.
     expect(html).not.toContain('overflow-x-auto')
     // Phone fallback stacks the same line data without duplicating the amounts differently.
-    expect(html).toContain('kg gross')
+    expect(html).toContain('Total Wt')
   })
 
   it('renders bold Bill Net Amount and removes duplicate gross subtotal', () => {
@@ -217,8 +245,8 @@ describe('BillChitty UI standardization', () => {
         { type: 'other', amountPaise: -90_000, note: 'Delay' },
       ],
       bardan: [
-        { ...sampleData().bardan[0], itemName: 'Brass', bagCount: 15, bardanG: 23_000, rateMilli: 880_000, creditPaise: 2_024_000, note: 'private bardan text' },
-        { ...sampleData().bardan[0], itemName: 'Lead', bagCount: 10, bardanG: 15_000, rateMilli: 370_000, creditPaise: 555_000 },
+        { ...sampleData().bardan[0], rateLineIndex: 0, itemName: 'Brass', bagCount: 15, bardanG: 23_000, rateMilli: 880_000, creditPaise: 2_024_000, note: 'private bardan text' },
+        { ...sampleData().bardan[0], rateLineIndex: 1, itemName: 'Lead', bagCount: 10, bardanG: 15_000, rateMilli: 370_000, creditPaise: 555_000 },
       ],
       paidRows: [{ ...sampleData().paidRows[0], amountPaise: 80_000_000, hasNote: true }],
       bagsAtReceiptKg: 38,
@@ -230,7 +258,7 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('Rupees Fifteen Lakh')
     expect(html).not.toContain('already in net')
     expect(html).toContain('₹7,42,410.00')
-    expect(html).toContain('1500.000 kg gross')
+    expect(html).toContain('>1500.000<')
     expect(html).toContain('Paid on 03-11-2026 (cash)')
     expect(html).toContain('Payment note recorded')
     expect(html).toContain('Supplier invoice no.')
@@ -242,7 +270,7 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('Received by')
     expect(html).toContain('Less: Quality Cut (Dhur)')
     expect(html).toContain('Less: Delay')
-    expect(html).toContain('× ₹880')
+    expect(html).toContain('>1477.000<')
     expect(html).not.toContain('₹880.000')
     expect(html).not.toContain('private bardan text')
   })

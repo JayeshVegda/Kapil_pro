@@ -10,6 +10,21 @@ export type DraftPage = {
   page: number
 }
 
+/** Read all pending links, not just the current page of bill drafts. */
+export async function loadPendingSalesBillReceiptLinks(): Promise<string[]> {
+  try {
+    const links = await pb.collection('bill_draft_payments').getFullList({
+      fields: 'standalone_draft',
+      filter: 'standalone_draft != "" && draft.status = "pending_review"',
+    })
+    return [...new Set(links.map((row) => String(row.standalone_draft ?? '')).filter((id) => /^[a-z0-9]{15}$/.test(id)))].sort()
+  } catch (error) {
+    // Older installations do not have the receipt-link field yet.
+    if ((error as { status?: number })?.status === 400) return []
+    throw error
+  }
+}
+
 /** Rehydrate a Sales draft by ID; inbox page limits must not affect review. */
 export async function loadPendingBillDraftForReview(draftId: string) {
   if (!/^[a-z0-9]{15}$/.test(draftId)) throw new Error('Invalid Sales draft ID')
@@ -23,7 +38,7 @@ export async function loadPendingBillDraftForReview(draftId: string) {
     ...draft,
     customer_name: draft.customer_name || draft.expand?.customer?.company_name || draft.expand?.customer?.name || '',
     items: items.map((line) => ({ itemId: String(line.item ?? ''), itemName: String(line.item_name ?? ''), qty: Number(line.qty ?? 0), bags: Number(line.bags ?? 0), rate: Number(line.rate ?? 0) })),
-    payments: payments.map((payment) => ({ date: String(payment.date || draft.date || '').slice(0, 10), amount: Number(payment.amount ?? 0), mode: payment.mode === 'Bank' ? 'Bank' as const : 'Cash' as const, note: String(payment.note ?? '') })),
+    payments: payments.map((payment) => ({ date: String(payment.date || draft.date || '').slice(0, 10), amount: Number(payment.amount ?? 0), mode: payment.mode === 'Bank' ? 'Bank' as const : 'Cash' as const, note: String(payment.note ?? ''), standalone_draft: String(payment.standalone_draft || '') || undefined })),
   }
 }
 
@@ -90,6 +105,7 @@ export async function loadDraftPage({ page, perPage, status, search }: { page: n
           mode: String(row.mode ?? 'Bank'),
           date: String(row.date ?? ''),
           note: String(row.note ?? ''),
+          standalone_draft: String(row.standalone_draft || '') || undefined,
         })),
     })),
   }

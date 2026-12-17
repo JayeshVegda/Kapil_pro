@@ -28,7 +28,7 @@ const targetUrl = `https://t.me/s/${CHANNEL}`
 function fetchChannelHtml() {
   // Strategy 1: curl.exe (handles Windows TLS & IPv6 where Telegram IPv4 is throttled)
   try {
-    const stdout = execFileSync('curl.exe', ['-s', '-m', '15', targetUrl], {
+    const stdout = execFileSync('/usr/bin/curl', ['-fsSL', '--connect-timeout', '6', '--max-time', '18', targetUrl], {
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],

@@ -1,7 +1,8 @@
+import { SavedPaymentConfirmation } from '@/components/billing/saved-payment-receipt'
 import { inputClass as baseInputClass } from '@/components/ui/form-control-classes'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownRight, CheckCircle2, IndianRupee, Landmark, ReceiptText } from 'lucide-react'
+import { ArrowDownRight, IndianRupee, Landmark, ReceiptText } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { toUserMessage } from '@/app/errors'
@@ -11,6 +12,7 @@ import { PaymentAmountInput } from '@/components/ui/payment-amount-input'
 import { SearchableCombobox } from '@/components/ui/searchable-combobox'
 import { ensurePaymentPersisted, loadCustomerPaymentLedger, loadPaymentCustomers, savePayment, type SavedPaymentReceipt } from '@/data/payments'
 import { loadSalesPaymentDraft, savePaymentFromDraft } from '@/data/payment-drafts'
+import { loadPendingSalesBillReceiptLinks } from '@/data/bill-drafts'
 import { composeReceiptNote } from '@/domain/payment-drafts'
 import type { TransactionsContext } from '@/data/transactions'
 import { isOnOrBeforeDay } from '@/domain/financial-math'
@@ -61,7 +63,11 @@ function NewPaymentPage({ draftId }: { draftId?: string }) {
   const [loadedMuse, setLoadedMuse] = useState(false)
   const [processedMuse, setProcessedMuse] = useState(false)
   const muse = useQuery({ queryKey: ['sales-payment-draft', draftId], queryFn: () => loadSalesPaymentDraft(draftId!), enabled: Boolean(draftId), retry: false })
-  const musePaymentBlocked = Boolean(draftId && (!loadedMuse || processedMuse || muse.isError || muse.data?.status !== 'pending_review'))
+  const receiptLinks = useQuery({ queryKey: ['pending-sales-bill-receipt-links'], queryFn: loadPendingSalesBillReceiptLinks,
+    enabled: Boolean(draftId && muse.data?.status === 'pending_review'), retry: false })
+  const linkedToBill = Boolean(draftId && receiptLinks.data?.includes(draftId))
+  const musePaymentBlocked = Boolean(draftId && (!loadedMuse || processedMuse || muse.isError || muse.data?.status !== 'pending_review' ||
+    !receiptLinks.isSuccess || linkedToBill))
   useEffect(() => {
     if (!muse.data || loadedMuse || muse.data.status !== 'pending_review') return
     setCustomerId(muse.data.customerId)
@@ -424,7 +430,11 @@ function NewPaymentPage({ draftId }: { draftId?: string }) {
             </button>
           </div>
 
-          {draftId && <p role="status" className="mb-3 rounded-md border bg-slate-50 p-2 text-xs">{processedMuse ? 'Muse draft approved and saved.' : muse.isError ? 'Could not load this draft.' : muse.data && muse.data.status !== 'pending_review' ? 'This draft was already processed.' : loadedMuse ? 'Muse draft loaded. Changes are not posted until you save.' : 'Loading Muse draft…'}</p>}
+          {draftId && <p role="status" className="mb-3 rounded-md border bg-slate-50 p-2 text-xs">{processedMuse ? 'Muse draft approved and saved.'
+            : muse.isError ? 'Could not load this draft.' : muse.data && muse.data.status !== 'pending_review' ? 'This draft was already processed.'
+              : linkedToBill ? <>This receipt is linked to a pending bill. Confirm the bill in <Link to="/drafts" className="underline">AI Drafts</Link>.</>
+                : receiptLinks.isError ? 'Could not check whether this receipt is linked. Refresh before saving.'
+                  : loadedMuse && receiptLinks.isSuccess ? 'Muse draft loaded. Changes are not posted until you save.' : 'Loading Muse draft…'}</p>}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <Field label="Date">
               <DateInput className={inputClass} value={date} onChange={setDate} />
@@ -552,24 +562,7 @@ function NewPaymentPage({ draftId }: { draftId?: string }) {
         </section>
       </div>
 
-      {lastSavedPayment && (
-        <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-700" />
-            <div>
-              <p className="text-sm font-semibold text-emerald-800">Latest saved payment confirmed</p>
-              <p className="mt-1 text-xs text-emerald-700">
-                {formatFullDate(lastSavedPayment.date)} - {lastSavedPayment.customerName} - {formatInrInteger(lastSavedPayment.amount)} ({lastSavedPayment.mode})
-              </p>
-            </div>
-          </div>
-          {currentOutstanding !== null && (
-            <p className="mt-2 pl-7 text-xs text-emerald-700">
-              Updated balance now: {formatInrInteger(Math.abs(currentOutstanding))} {currentOutstanding >= 0 ? 'Outstanding' : 'Advance'}
-            </p>
-          )}
-        </section>
-      )}
+      {lastSavedPayment && <SavedPaymentConfirmation payment={lastSavedPayment} currentOutstanding={currentOutstanding} />}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

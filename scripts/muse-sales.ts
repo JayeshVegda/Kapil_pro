@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { calculateBillTotals, calculateLineAmount, calculateBillTotalFromBase } from '@/domain/billing-calculations'
 import { calculateBillingLineBags, calculateGasFinalRate, getBillingBagWeight, getBillingUnit, isGasBillingItem, suggestBillingRate } from '@/domain/billing-modes'
 import { buildSalesBalanceContext } from '@/domain/sales-balance-context'
+import { salesReceiptConflicts } from '@/domain/sales-attached-receipts'
+import { getAttachedPaymentBillRef } from '@/domain/bill-preview'
 import { compareBusinessDateThenCreatedDesc, computeCustomerOutstanding } from '@/domain/records'
 import { roundPaise } from '@/domain/financial-math'
 import { getBookRange } from '@/domain/bill-books'
@@ -23,10 +25,11 @@ export function readMuseSalesLedger(databasePath: string) {
     db.exec('PRAGMA query_only=ON; BEGIN')
     const rows = (table: string) => db.prepare('SELECT * FROM ' + table).all() as RecordRow[]
     return { customers: rows('customers'), items: rows('items'), bills: rows('bills'), billItems: rows('bill_items'),
-      payments: rows('payments'), rates: db.prepare('SELECT id, date, vilaity FROM brass_rates WHERE vilaity > 0 ORDER BY date DESC, id DESC').all() as RecordRow[] }
+      payments: rows('payments'), pendingReceipts: db.prepare("SELECT id,customer,date,amount,mode,note,status FROM payment_drafts WHERE status='pending_review'").all() as RecordRow[],
+      rates: db.prepare('SELECT id, date, vilaity FROM brass_rates WHERE vilaity > 0 ORDER BY date DESC, id DESC').all() as RecordRow[] }
   } finally { db.close() }
 }
-export type MuseSalesLedger = ReturnType<typeof readMuseSalesLedger>
+export type MuseSalesLedger = Omit<ReturnType<typeof readMuseSalesLedger>, 'pendingReceipts'> & { pendingReceipts?: RecordRow[] }
 
 export function salesCustomerChoices(ledger: MuseSalesLedger) {
   return ledger.customers.map((row) => {
@@ -107,7 +110,7 @@ const billPayload = z.strictObject({
     item: short, qty: z.number().finite().positive().max(1_000_000), unit: z.enum(['bags', 'kg', 'piece']),
     rate: money.positive().optional(), default_rate: money.optional(),
   })).min(1).max(24),
-  payments: z.array(receipt).max(5).optional(),
+  payments: z.array(receipt.extend({ standalone_draft: z.string().regex(/^[a-z0-9]{15}$/).optional() })).max(10).optional(),
 })
 const paymentPayload = z.strictObject({ ...header, ...receipt.shape, date })
 const envelope = z.strictObject({
@@ -116,7 +119,7 @@ const envelope = z.strictObject({
 })
 export type SalesProposalKind = 'bill' | 'payment' | 'new-customer-bill'
 
-function bad(message: string): never { throw new MusePurchaseError(422, 'CHECK_SALES_PROPOSAL', message) }
+function bad(message: string, details?: unknown): never { throw new MusePurchaseError(422, 'CHECK_SALES_PROPOSAL', message, details) }
 
 export function parseSalesRequest(kind: SalesProposalKind, input: unknown) {
   const result = envelope.parse(input)
@@ -148,6 +151,8 @@ export function prepareSalesProposal(request: ReturnType<typeof parseSalesReques
   const metadata = { confidence: request.payload.confidence ?? 0.95, raw_text: request.originalMessage }
   if (request.kind === 'payment') {
     const p = request.payload
+    if (ledger.payments.some((row) => row.customer === customer.id && day(row.date) === p.date && num(row.amount) === p.amount &&
+      getAttachedPaymentBillRef(text(row.note)))) bad('This receipt is already attached to a posted bill. Review the existing payment instead of staging it again.')
     const before = salesDues(ledger, p.date, customer.id).customers[0]
     const nextNet = roundPaise(before.netBalance - p.amount)
     return {
@@ -196,8 +201,17 @@ export function prepareSalesProposal(request: ReturnType<typeof parseSalesReques
       ...(prior ? { history: { billRef: text(prior.bill.bill_ref), date: day(prior.bill.date), finalRate: num(prior.line.rate), mkt: num(prior.bill.mkt) } } : {}),
     }
   })
-  const payments = (p.payments ?? []).map((row) => ({ ...customerFields, ...row, date: row.date ?? p.date, note: row.note ?? '' }))
-  if (payments.some((row) => row.date !== p.date)) bad('Use a separate payment draft for a different payment date.')
+  const payments = (p.payments ?? []).map((row) => ({
+    ...customerFields, ...row, date: row.date ?? p.date,
+    note: row.note ?? (row.standalone_draft ? text(ledger.pendingReceipts?.find((draft) => draft.id === row.standalone_draft)?.note) : ''),
+  }))
+  if (payments.some((row) => row.date > p.date)) bad('An attached receipt must be dated on or before the bill. Use a separate receipt draft for a later date.')
+  const links = payments.flatMap((row) => row.standalone_draft ? [row.standalone_draft] : [])
+  if (new Set(links).size !== links.length) bad('A standalone receipt draft can be linked only once.')
+  const receiptConflicts = salesReceiptConflicts(customer.id, payments, customerPayments, ledger.pendingReceipts ?? [])
+  if (receiptConflicts.some((conflict) => conflict.postedPaymentIds.length || conflict.invalidLink)) {
+    bad('An attached receipt is already posted, or its standalone draft link is no longer an exact pending match. Review the receipt before proceeding.', receiptConflicts)
+  }
   const totals = calculateBillTotals({ items: rows, transport: p.transport ?? 0, gstRate: gstMode === 'percent18' ? 18 : 0, gstAmountOverride: p.gst_amount })
   const balance = buildSalesBalanceContext(customer.row, customerBills, customerLines, customerPayments, p.date)
   const preview = buildBillPreviewProps({
@@ -216,6 +230,7 @@ export function prepareSalesProposal(request: ReturnType<typeof parseSalesReques
     preview: { ...preview, ...(newCustomer ? { newCustomer: true, similarCustomers } : {}), itemRows: rows, currency: 'INR', marketSource: p.mkt ? 'explicit' : market ? 'saved_vilaity' : 'not_required',
       marketDate: !p.mkt && market ? day(market.date) : null,
       creditsTotalRs: roundPaise(preview.periodCreditEntries.reduce((total, credit) => total + credit.amount, 0)),
+      ...(receiptConflicts.length ? { receiptConflicts, receiptWarning: 'Confirm whether these are the same receipts. Link each confirmed match using payments[].standalone_draft before posting.' } : {}),
       dueRs: Math.max(0, roundPaise(preview.finalTotal)), advanceRs: Math.max(0, -roundPaise(preview.finalTotal)) },
   }
 }

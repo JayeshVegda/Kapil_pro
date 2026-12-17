@@ -69,7 +69,7 @@ describe('updatePurchaseBill line preservation', () => {
     vi.clearAllMocks()
   })
 
-  it('updates kept lines in place, unlinks bardan from removed lines, and deletes only removed lines', async () => {
+  it('updates kept lines in place and refuses to remove a line with active Bardan', async () => {
     const { tables, ops } = makeTables(['purchase_bills', 'purchase_bill_lines', 'purchase_bill_adjustments', 'purchase_bardan', 'purchase_audit_log'])
     tables.purchase_bills.getOne.mockResolvedValue({
       id: 'b1',
@@ -84,21 +84,21 @@ describe('updatePurchaseBill line preservation', () => {
       { id: 'L2', bill: 'b1', item_name: 'B', weight_g: 2000, rate_milli: 600000, amount_paise: 120000 },
     ])
     tables.purchase_bill_adjustments.getFullList.mockResolvedValue([{ id: 'A1', bill: 'b1', type: 'labour' }])
-    tables.purchase_bardan.getFullList.mockImplementation(async (opts?: { filter?: string }) => {
-      if (opts?.filter?.includes('"L2"')) return [{ id: 'BD1', bill: 'b1', rate_line: 'L2' }]
-      return []
-    })
-
-    const saved = await updatePurchaseBill('b1', {
+    tables.purchase_bardan.getFullList.mockResolvedValueOnce([{ id: 'BD1', bill: 'b1', rate_line: 'L2' }])
+    const input = {
       supplierId: 's1',
       date: '2026-04-01',
-      pool: 'kacha',
-      taxMode: 'none',
+      pool: 'kacha' as const,
+      taxMode: 'none' as const,
       lines: [
         { id: 'L1', itemName: 'A', weightG: 1500, rateMilli: 500000, amountPaise: 75000 },
         { itemName: 'C', weightG: 3000, rateMilli: 700000, amountPaise: 210000 },
       ],
-    })
+    }
+
+    await expect(updatePurchaseBill('b1', input)).rejects.toThrow(/before removing its item/)
+    expect(ops).toEqual([])
+    const saved = await updatePurchaseBill('b1', input)
 
     expect(saved.id).toBe('b1')
 
@@ -111,18 +111,13 @@ describe('updatePurchaseBill line preservation', () => {
     expect(created).toBeDefined()
     expect(String((created?.payload as { id: string }).id)).toHaveLength(15)
 
-    // L2 removed: its bardan entry is unlinked (not cascade-deleted), then the line deleted.
-    const unlink = ops.find((o) => o.collection === 'purchase_bardan' && o.op === 'update')
-    expect(unlink).toMatchObject({ id: 'BD1', payload: { rate_line: '' } })
     expect(ops).toContainEqual({ collection: 'purchase_bill_lines', op: 'delete', id: 'L2' })
     expect(ops).not.toContainEqual({ collection: 'purchase_bill_lines', op: 'delete', id: 'L1' })
 
     // Adjustments are replaced wholesale (nothing references them).
     expect(ops).toContainEqual({ collection: 'purchase_bill_adjustments', op: 'delete', id: 'A1' })
 
-    // Unlink is audited alongside the bill update.
     const auditOps = ops.filter((o) => o.collection === 'purchase_audit_log' && o.op === 'create')
-    expect(auditOps.some((o) => (o.payload as { action: string }).action === 'unlink_rate_line')).toBe(true)
     expect(auditOps.some((o) => (o.payload as { action: string }).action === 'update')).toBe(true)
   })
 

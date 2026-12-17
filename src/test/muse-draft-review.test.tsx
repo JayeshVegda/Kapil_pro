@@ -3,7 +3,7 @@ import type { PropsWithChildren } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { MuseDraftReview, type DraftReviewIntent } from '@/components/drafts/muse-draft-review'
-import { prepareMuseDraftReview } from '@/data/muse-draft-review'
+import { prepareMuseDraftReview, type ReviewSource } from '@/data/muse-draft-review'
 
 vi.mock('@tanstack/react-query', async (original) => ({
   ...await original<typeof import('@tanstack/react-query')>(),
@@ -21,21 +21,31 @@ const commit = vi.fn(async () => undefined)
 const load = vi.fn(async () => undefined)
 const review = { view: 'summary', info: { party: 'Demo One', date: '2026-11-24', amount: '₹2,64,000' }, fingerprint: 'shown', raw: '', commit } as const
 let mutations: Array<() => Promise<unknown>>
+let afterSave: (() => Promise<void>) | undefined
+const invalidate = vi.fn(async (_options: { queryKey: readonly unknown[] }) => {})
 
-function render(intent: DraftReviewIntent) {
-  return renderToStaticMarkup(<MuseDraftReview source="purchase-bill" id="demodraft000001" intent={intent}
+function render(intent: DraftReviewIntent, source: ReviewSource = 'purchase-bill') {
+  return renderToStaticMarkup(<MuseDraftReview source={source} id="demodraft000001" intent={intent}
     party="Demo One" date="2026-11-24" amount="₹2,64,000" canLoad onClose={vi.fn()} onLoad={load} onDone={vi.fn()} />)
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   mutations = []
+  afterSave = undefined
   vi.mocked(useQuery).mockReturnValue({ data: review, isPending: false, isFetching: false } as unknown as ReturnType<typeof useQuery>)
-  vi.mocked(useQueryClient).mockReturnValue({} as ReturnType<typeof useQueryClient>)
+  vi.mocked(useQueryClient).mockReturnValue({ invalidateQueries: invalidate } as unknown as ReturnType<typeof useQueryClient>)
   vi.mocked(useMutation).mockImplementation((options) => {
     mutations.push(options?.mutationFn as () => Promise<unknown>)
+    if (options?.onSuccess) afterSave = options.onSuccess as () => Promise<void>
     return { mutate: vi.fn() } as unknown as ReturnType<typeof useMutation>
   })
+})
+
+it.each(['sales-bill', 'sales-payment'] as const)('refreshes Print Bill after confirming %s', async (source) => {
+  render('confirm', source)
+  await afterSave?.()
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['print-bill-data'] })
 })
 
 it('does not post on preview and blocks confirmation when the preview became stale', async () => {

@@ -1,4 +1,6 @@
 /** Casting module — persisted PocketBase shapes and UI helpers. */
+import type { CastingStockSource } from './casting-stock'
+import type { CastingReadyOverrides } from './casting-calculations'
 
 export type CastingSessionId = string
 
@@ -8,7 +10,9 @@ export type CastingInputRecord = {
   batchId?: string
   batchNumber?: number
   materialId?: string
+  stockSources?: CastingStockSource[]
   materialName: string
+  catalogName?: string
   qty: number
   rate: number
   amount: number
@@ -27,6 +31,7 @@ export type CastingMaterialRecord = {
   id: string
   name: string
   aliases?: string
+  legacyIds?: string[]
   code: string
   category: string
   isActive: boolean
@@ -34,7 +39,11 @@ export type CastingMaterialRecord = {
 
 export type CastingSessionRecord = {
   id: CastingSessionId
+  voided?: boolean
+  voidReason?: string
+  voidedAt?: string
   costFormulaVersion: 1 | 2
+  readyCostOverrides?: CastingReadyOverrides
   /** YYYY-MM-DD */
   date: string
   coalKg: number
@@ -68,6 +77,7 @@ export type CastingSessionWithInputs = CastingSessionRecord & {
 export type CastingSessionTrashSnapshot = {
   id: string
   costFormulaVersion?: 1 | 2
+  readyCostOverrides?: CastingReadyOverrides
   date: string
   coalKg: number
   coalRate: number

@@ -88,7 +88,7 @@ export async function executeConfirmedBatch(options: {
   label: string
   input: unknown
   resultIndex?: number
-  build: (confirmationId: string) => { batch: BatchSender; record: RecordRow } | Promise<{ batch: BatchSender; record: RecordRow }>
+  build: (confirmationId: string) => { batch: BatchSender; record: RecordRow; resultIndex?: number } | Promise<{ batch: BatchSender; record: RecordRow; resultIndex?: number }>
   recover?: (confirmation: RecordRow) => RecordRow
 }): Promise<RecordRow> {
   const key = writeKey(options.confirmationCollection, options.scope)
@@ -119,7 +119,7 @@ export async function executeConfirmedBatch(options: {
       if (pending.fingerprint !== fingerprint) throw uncertainWrite(pending.label, id, new Error('The pending entry has different values.'))
     }
 
-    const { batch, record } = await options.build(id)
+    const { batch, record, resultIndex } = await options.build(id)
     storePending(key, { id, fingerprint, label: options.label })
     try {
       const results = await batch.send()
@@ -127,7 +127,7 @@ export async function executeConfirmedBatch(options: {
       if (failed) {
         throw Object.assign(new Error('Purchase transaction rejected.'), { status: failed.status, data: failed.body })
       }
-      const saved = results?.[options.resultIndex ?? 0]?.body
+      const saved = results?.[resultIndex ?? options.resultIndex ?? 0]?.body
       if (!saved || typeof saved !== 'object' || !('id' in saved) || saved.id !== record.id) {
         throw new Error('The save response did not include the committed record.')
       }

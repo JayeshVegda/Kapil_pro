@@ -14,11 +14,15 @@ const actionClass = 'inline-flex h-9 items-center justify-center gap-1.5 rounded
 
 export function CastingBillPage() {
   const [search, setSearch] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const [selectedId, setSelectedId] = useState('')
   const sessionsQuery = useQuery({ queryKey: ['casting-sessions'], queryFn: () => loadCastingSessions() })
   const needle = search.trim().toLowerCase()
   const sessions = (sessionsQuery.data ?? []).filter((session) =>
-    [session.date, formatFullDate(session.date), formatCastingWeekday(session.date)].some((value) => value.toLowerCase().includes(needle)),
+    (!from || session.date >= from) && (!to || session.date <= to) &&
+    [session.date, formatFullDate(session.date), formatCastingWeekday(session.date), ...session.inputs.map((line) => line.materialName)]
+      .some((value) => value.toLowerCase().includes(needle)),
   )
   const selected = sessions.find((session) => session.id === selectedId) ?? sessions[0]
 
@@ -28,14 +32,18 @@ export function CastingBillPage() {
         <h1 className="text-sm font-semibold text-slate-950">Casting bills</h1>
         <div className="relative">
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className={`${inputClass} w-full pl-9`} aria-label="Search bills by date or weekday" placeholder="Search date or weekday" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input className={`${inputClass} w-full pl-9`} aria-label="Search bills by date or material" placeholder="Date or material" value={search} onChange={(event) => setSearch(event.target.value)} />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="min-w-0 text-xs font-medium">From<input className={`${inputClass} mt-1 min-w-0 w-full`} type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
+          <label className="min-w-0 text-xs font-medium">To<input className={`${inputClass} mt-1 min-w-0 w-full`} type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
         </div>
         <div className="max-h-48 space-y-1 overflow-y-auto lg:max-h-[34rem]">
           {sessions.map((session) => (
             <button key={session.id} type="button" aria-pressed={selected?.id === session.id} onClick={() => setSelectedId(session.id)}
-              className="flex w-full items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:font-semibold aria-pressed:text-blue-900">
+              className="flex w-full flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:font-semibold aria-pressed:text-blue-900">
               <span className="tabular-nums">{formatFullDate(session.date)}</span>
-              <span className="text-xs">{formatCastingWeekday(session.date)}</span>
+              <span className="text-xs">{session.unit} runs · {session.totalWireOut.toFixed(3)} kg wire out</span>
             </button>
           ))}
           {!sessionsQuery.isLoading && !sessionsQuery.isError && sessions.length === 0 && <p className="py-2 text-sm text-slate-500">No matching casting bills.</p>}
@@ -56,11 +64,11 @@ export function CastingBillPage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Link to="/casting/log" search={{ sessionId: selected.id, sessionDate: selected.date, action: 'edit' }} className={actionClass}><Edit3 size={15} /> Edit</Link>
-              <Link to="/casting/log" search={{ sessionId: selected.id, sessionDate: selected.date, action: 'delete' }} className={`${actionClass} border-rose-200 text-rose-700 hover:bg-rose-50`}><Trash2 size={15} /> Delete</Link>
+              <Link to="/casting/log" search={{ sessionId: selected.id, sessionDate: selected.date, action: 'delete' }} className={`${actionClass} border-rose-200 text-rose-700 hover:bg-rose-50`}><Trash2 size={15} /> Void</Link>
               <button type="button" onClick={() => window.print()} className="inline-flex h-9 items-center gap-1.5 rounded-md bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-700"><Printer size={15} /> Print chitti</button>
             </div>
           </Panel>
-          <CastingTicket session={selected} />
+          <CastingTicket session={selected} printable />
         </>}
       </div>
     </div>

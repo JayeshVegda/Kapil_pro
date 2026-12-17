@@ -43,6 +43,9 @@ export const mapSupplier = (row: PBRow): SupplierView => ({
 })
 
 export const mapItem = (row: PBRow): PurchaseItemView => ({
+  castingEnabled: bool(row.casting_enabled),
+  legacyIds: text(row.legacy_ids).split(',').filter(Boolean),
+  mergedInto: text(row.merged_into),
   id: row.id,
   name: text(row.name),
   aliases: text(row.aliases),
@@ -99,6 +102,11 @@ export const mapBardan = (row: PBRow): PurchaseBardanView => ({
   cashAmountPaise: num(row.cash_amount_paise),
   date: day(row.date),
   ...readSettledBagCount(text(row.note)),
+  bagCount: num(row.bag_count) || readSettledBagCount(text(row.note)).bagCount,
+  cancelled: bool(row.cancelled),
+  cancelReason: text(row.cancel_reason),
+  advancePaymentId: text(row.advance_payment),
+  revision: num(row.revision),
   created: text(row.created),
 })
 

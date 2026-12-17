@@ -24,7 +24,7 @@ import {
 import { parseSalesRequest, prepareSalesProposal, readMuseSalesLedger, salesAsOf, salesCustomer, salesCustomerChoices, salesDues, salesItem, type MuseSalesLedger, type SalesProposalKind } from './muse-sales'
 
 const deploymentVersion = 1
-const pbApi = 'http://127.0.0.1:8090/api'
+const pbApi = new URL('/api', process.env.KAPIL_POCKETBASE_URL || 'http://127.0.0.1:8090').href
 const pbBase = pbApi + '/collections'
 const bodyLimit = 48_000
 const draftCollections = {
@@ -79,7 +79,11 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'null'
 }
 
-export function createDraftWriter(email: string, password: string) {
+export function createDraftWriter(
+  email: string,
+  password: string,
+  hasPendingPurchaseDrafts?: (owner: string, kind?: GatewayDraftKind) => boolean,
+) {
   let session: { token: string; id: string } | undefined
   let login: Promise<{ token: string; id: string }> | undefined
   const credentials = () => {
@@ -191,6 +195,11 @@ export function createDraftWriter(email: string, password: string) {
     },
     async listDrafts(module: 'purchase' | 'sales', cursor?: z.infer<typeof draftCursor>, filter?: GatewayDraftKind) {
       const owner = (await credentials()).id
+      // The empty queue is common. Skip the PocketBase list requests only when
+      // this local snapshot has no pending rows for the authenticated writer.
+      if (module === 'purchase' && hasPendingPurchaseDrafts?.(owner, filter) === false) {
+        return { entries: [], nextCursor: null }
+      }
       const collections = module === 'purchase'
         ? { bill: draftCollections.bill, payment: draftCollections.payment, action: draftCollections.action }
         : { bill: 'bill_drafts', payment: 'payment_drafts' }
@@ -452,7 +461,17 @@ export function createMusePurchaseServer(config: {
     res.setHeader('content-type', 'application/json; charset=utf-8')
     res.setHeader('cache-control', 'no-store')
     res.setHeader('x-content-type-options', 'nosniff')
-    const reply = (status: number, data: unknown) => { res.writeHead(status); res.end(JSON.stringify(data)) }
+    const started = performance.now()
+    const reply = (status: number, data: unknown) => {
+      const body = JSON.stringify(data)
+      const elapsed = performance.now() - started
+      res.setHeader('server-timing', `kapil;dur=${elapsed.toFixed(1)}`)
+      if (elapsed >= 1000) {
+        console.warn(`[muse-gateway] slow response method=${req.method} status=${status} durationMs=${Math.round(elapsed)}`)
+      }
+      res.writeHead(status)
+      res.end(body)
+    }
     const key = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] ?? req.headers['x-api-key']
     if (typeof key !== 'string' || !timingSafeEqual(createHash('sha256').update(key).digest(), config.keyDigest)) {
       req.resume()
@@ -674,10 +693,10 @@ export function createMusePurchaseServer(config: {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const keyFile = path.join(import.meta.dirname, 'muse-purchase.key.sha256')
+  const keyFile = process.env.KAPIL_MUSE_KEY_DIGEST_FILE || path.join(import.meta.dirname, 'muse-purchase.key.sha256')
   const hex = readFileSync(keyFile, 'utf8').trim()
   if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error('Run the Windows setup script first.')
-  const databasePath = path.resolve(import.meta.dirname, '../data/data.db')
+  const databasePath = process.env.KAPIL_DATABASE_PATH || path.resolve(import.meta.dirname, '../data/data.db')
   const email = process.env.KAPIL_MUSE_PURCHASE_EMAIL
   const password = process.env.KAPIL_MUSE_PURCHASE_PASSWORD
   delete process.env.KAPIL_MUSE_PURCHASE_EMAIL
@@ -691,12 +710,28 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       try {
         const setting = db.prepare("SELECT casting_enabled FROM app_settings WHERE id = 'globalsettings1'").get()
         if (!setting?.casting_enabled) return { enabled: false, materials: [] }
-        const rows = db.prepare('SELECT id, name, aliases, code, category, is_active FROM casting_materials ORDER BY name, id').all()
+        const rows = db.prepare("SELECT id, name, aliases, legacy_ids, active FROM purchase_items WHERE casting_enabled = 1 AND merged_into = '' ORDER BY name, id").all()
         return { enabled: true, materials: rows.map((row) => ({
-          id: String(row.id), name: String(row.name), aliases: String(row.aliases ?? ''), code: String(row.code ?? ''), category: String(row.category ?? ''), isActive: Boolean(row.is_active),
+          id: String(row.id), name: String(row.name), aliases: String(row.aliases ?? ''), code: '', category: '', legacyIds: String(row.legacy_ids ?? '').split(',').filter(Boolean), isActive: Boolean(row.active),
         })) }
       } finally { db.close() }
     },
-    writeDraft: email && password ? createDraftWriter(email, password) : undefined,
+    writeDraft: email && password ? createDraftWriter(email, password, (owner, kind) => {
+      try {
+        const db = new DatabaseSync(databasePath, { readOnly: true, timeout: 50 })
+        try {
+          db.exec('BEGIN')
+          const kinds: GatewayDraftKind[] = kind ? [kind] : ['bill', 'payment', 'action']
+          return kinds.some((type) => db.prepare(
+            `SELECT 1 FROM ${draftCollections[type]} WHERE created_by = ? AND status = 'pending_review' LIMIT 1`,
+          ).get(owner) !== undefined)
+        } finally {
+          db.close()
+        }
+      } catch {
+        // PocketBase remains authoritative when the precheck cannot run.
+        return true
+      }
+    }) : undefined,
   }).listen(4796, '127.0.0.1', () => console.log('[muse-purchase] listening on loopback'))
 }

@@ -3,6 +3,7 @@ import { pb } from '@/data/pocketbase'
 import { runDataOperation } from '@/data/reliability'
 import { calculateBillTotals, type BillItemInput } from '@/domain/billing-calculations'
 import { calculateBillingLineAmount, calculateBillingLineBags, type BillingItemMeta } from '@/domain/billing-modes'
+import { salesReceiptConflicts } from '@/domain/sales-attached-receipts'
 import {
   buildBookRegister,
   findMisfiledBills,
@@ -109,6 +110,17 @@ export type QuickPaymentInput = {
   amount: number
   mode: 'Cash' | 'Bank'
   note?: string
+  standalone_draft?: string
+}
+
+export async function loadSalesBillReceiptConflicts(customerId: string, payments: QuickPaymentInput[], billRef: string) {
+  if (!payments.length) return []
+  const filter = pb.filter('customer = {:customerId}', { customerId })
+  const [posted, pending] = await Promise.all([
+    pb.collection('payments').getFullList({ filter, fields: 'id,customer,date,amount,note' }),
+    pb.collection('payment_drafts').getFullList({ filter: filter + ' && status = "pending_review"', fields: 'id,customer,date,amount,mode,status' }),
+  ])
+  return salesReceiptConflicts(customerId, payments, posted, pending, billRef)
 }
 
 function generateRecordId(): string {
@@ -122,6 +134,10 @@ function generateRecordId(): string {
 
 export async function saveBillWithItems(input: SaveBillInput & { payments?: QuickPaymentInput[]; draftId?: string; newCustomer?: boolean }) {
   return runDataOperation('save-bill', async () => {
+    const receipts = (input.payments ?? []).filter((row) => row.amount > 0)
+    if (input.draftId && receipts.some((row) => row.date > input.date)) throw new Error('An attached receipt must be dated on or before the bill.')
+    const links = receipts.flatMap((row) => row.standalone_draft ? [row.standalone_draft] : [])
+    if (new Set(links).size !== links.length || (input.newCustomer && links.length)) throw new Error('Each linked standalone receipt must belong to this customer and be used only once.')
     if (input.draftId) {
       const draft = await pb.collection('bill_drafts').getOne(input.draftId)
       if (draft.status === 'approved' && draft.converted_bill && input.newCustomer && draft.muse_new_customer) return { billId: String(draft.converted_bill) }
@@ -132,6 +148,9 @@ export async function saveBillWithItems(input: SaveBillInput & { payments?: Quic
       }
     } else if (input.newCustomer) throw new Error('New customer plus first bill requires a draft.')
     await assertBillNumberAvailable(input.bookNo, input.billNo)
+    if (input.draftId && !input.newCustomer && (await loadSalesBillReceiptConflicts(input.customerId, receipts, `${input.bookNo}/${input.billNo}`)).length) {
+      throw new Error('A receipt matches another draft or a posted payment. Confirm the match and link the pending receipt, or resolve it before saving.')
+    }
 
     const totals = calculateBillTotals({
       items: input.items,
@@ -181,22 +200,23 @@ export async function saveBillWithItems(input: SaveBillInput & { payments?: Quic
         bags: calculateBillingLineBags({ qty: row.qty, item: row }),
       })
     }
-    for (const payment of input.payments ?? []) {
-      if (!(payment.amount > 0)) continue
+    for (const payment of receipts) {
       const baseNote = `Quick payment with bill ${input.bookNo}/${input.billNo}`
       const trimmedNote = payment.note?.trim() ?? ''
-      const fullNote = !trimmedNote
-        ? baseNote
-        : trimmedNote.toLowerCase().includes('quick payment with bill')
-          ? trimmedNote
-          : `${baseNote} - ${trimmedNote}`
+      const fullNote = !trimmedNote || trimmedNote === baseNote ? baseNote
+        : trimmedNote.startsWith(baseNote + ' - ') ? trimmedNote : `${baseNote} - ${trimmedNote}`
+      const paymentId = payment.standalone_draft ? generateRecordId() : undefined
       batch.collection('payments').create({
+        ...(paymentId ? { id: paymentId, standalone_draft: payment.standalone_draft } : {}),
         customer: input.customerId,
         customer_name: input.customerName,
         date: payment.date,
         amount: payment.amount,
         mode: payment.mode,
         note: fullNote,
+      })
+      if (paymentId && payment.standalone_draft) batch.collection('payment_drafts').update(payment.standalone_draft, {
+        status: 'approved', converted_payment: paymentId,
       })
     }
     if (input.draftId) {

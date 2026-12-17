@@ -1,3 +1,4 @@
+import { CastingAveragesCard } from '@/components/casting/casting-averages-card'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { AlertCircle, AlertTriangle, ArrowRight, Award, Flame, Plus } from 'lucide-react'
@@ -230,6 +231,8 @@ function CastingDashboardPage() {
         comparisonNote={prevRange.comparisonNote}
         actions={toolbarActions}
       />
+
+      <CastingAveragesCard sessions={allSessions} today={today} loading={sessionsQuery.isLoading} failed={sessionsQuery.isError} />
 
       {/* 2. KPI Cards Row (5 Cards) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">

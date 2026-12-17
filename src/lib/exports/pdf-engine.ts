@@ -24,6 +24,7 @@ export type PdfSummaryItem = { label: string; value: string }
 export type PdfTableSection = {
   kind: 'table'
   title?: string
+  note?: string
   columns: PdfColumn[]
   rows: Array<Array<string | number>>
   /** Rendered bold above a top border, e.g. a totals line. */
@@ -127,7 +128,7 @@ function drawSummaryChips(doc: jsPDF, family: string, summary: PdfSummaryItem[],
   return startY + chipHeight
 }
 
-function drawFooter(doc: jsPDF, family: string) {
+function drawFooter(doc: jsPDF, family: string, page = doc.getNumberOfPages()) {
   const pageWidth = doc.internal.pageSize.getWidth()
   const pageHeight = doc.internal.pageSize.getHeight()
   doc.setDrawColor(LINE.r, LINE.g, LINE.b)
@@ -136,7 +137,7 @@ function drawFooter(doc: jsPDF, family: string) {
   doc.setFontSize(7.5)
   doc.setTextColor(MUTED.r, MUTED.g, MUTED.b)
   doc.text('Kapil Products — generated from Kapil Pro', MARGIN, pageHeight - 15)
-  doc.text(`Page ${doc.getNumberOfPages()}`, pageWidth - MARGIN, pageHeight - 15, { align: 'right' })
+  doc.text(`Page ${page}`, pageWidth - MARGIN, pageHeight - 15, { align: 'right' })
   doc.setTextColor(INK.r, INK.g, INK.b)
 }
 
@@ -281,4 +282,379 @@ const NUMERIC_HEADER = /(amount|balance|debit|credit|rate|total|qty|quantity|bag
 /** Right-align columns whose headers look numeric — same heuristic family as the XLSX writer. */
 export function inferNumericColumns(headers: string[]): number[] {
   return headers.flatMap((header, index) => (NUMERIC_HEADER.test(String(header)) ? [index] : []))
+}
+
+export type PdfMonthlySpec = {
+  monthLabel: string
+  overview: Array<{ title: string; metrics: PdfSummaryItem[] }>
+  analysis: Array<PdfTableSection & { group: 'items' | 'sales' | 'purchase' | 'casting' | 'activity' | 'receipts' | 'trends' | 'balances' }>
+  balances: {
+    asOf: string
+    sections: Array<{ title: string; total: string; detail: PdfSummaryItem[]; rows: PdfSummaryItem[] }>
+  }
+  chitties: Array<
+    | { module: 'Sales'; kind: 'bill'; id: string; date: string }
+    | { module: 'Purchase'; kind: 'bill'; id: string; date: string }
+    | { module: 'Casting'; kind: 'session'; id: string; date: string }
+  >
+}
+
+type MonthlyChitty = PdfMonthlySpec['chitties'][number]
+type MonthlyAnalysis = PdfMonthlySpec['analysis'][number]
+type ChittyImage = { bytes: Uint8Array; cssWidth: number }
+
+export async function createMonthlyChittyPdf(report: PdfMonthlySpec, renderChitty?: (entry: MonthlyChitty, index: number) => Promise<ChittyImage>): Promise<jsPDF> {
+  const { jsPDF, fonts } = await loadPdfDeps()
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', compress: true })
+  registerFonts(doc, fonts)
+  const pageWidth = doc.internal.pageSize.getWidth()
+  const pageHeight = doc.internal.pageSize.getHeight()
+  const margin = 26
+  const bodyWidth = pageWidth - margin * 2
+  const bottom = pageHeight - 47
+  const lightInk = { r: 71, g: 85, b: 105 } // slate-600
+  const accent = { r: 30, g: 64, b: 175 } // blue-800
+
+  function font(size: number, bold = false, color = INK) {
+    doc.setFont(fonts.PDF_FONT_FAMILY, bold ? 'bold' : 'normal')
+    doc.setFontSize(size).setTextColor(color.r, color.g, color.b)
+  }
+  function rule(x: number, y: number, w: number) {
+    doc.setDrawColor(LINE.r, LINE.g, LINE.b).setLineWidth(0.6).line(x, y, x + w, y)
+  }
+  function fill(x: number, y: number, w: number, h: number, color = ZEBRA) {
+    doc.setFillColor(color.r, color.g, color.b).rect(x, y, w, h, 'F')
+  }
+  function fitted(text: string, x: number, y: number, width: number, align: 'left' | 'right' = 'left') {
+    const size = doc.getFontSize()
+    const measured = doc.getTextWidth(text)
+    if (measured > width) doc.setFontSize(size * width / measured)
+    doc.text(text, x, y, { align })
+    doc.setFontSize(size)
+  }
+  function pageHeading(title: string, detail?: string) {
+    font(8, true, accent)
+    doc.text('KAPIL PRODUCTS', margin, 27)
+    font(8, false, lightInk)
+    doc.text(report.monthLabel, pageWidth - margin, 27, { align: 'right' })
+    font(14, true)
+    doc.text(title, margin, 47)
+    if (detail) {
+      font(8, false, lightInk)
+      doc.text(detail, pageWidth - margin, 47, { align: 'right' })
+    }
+    rule(margin, 56, bodyWidth)
+  }
+
+  const tint = { r: 239, g: 246, b: 255 }
+  const contents: Array<{ title: string; page: number }> = []
+  let contentsY = 0
+  function sectionStart(title: string, detail?: string) {
+    doc.addPage()
+    pageHeading(title, detail)
+    contents.push({ title, page: doc.getNumberOfPages() })
+  }
+  function overview() {
+    pageHeading('Monthly overview')
+    let y = 82
+    const balanceWidth = (bodyWidth - 8 * (report.balances.sections.length - 1)) / report.balances.sections.length
+    let balanceBottom = y
+    for (const [i, section] of report.balances.sections.entries()) {
+      const x = margin + i * (balanceWidth + 8)
+      fill(x, y - 8, balanceWidth, 44, tint)
+      font(8.5, true, lightInk)
+      doc.text(section.title, x + 9, y + 6)
+      font(17, true)
+      fitted(section.total, x + 9, y + 26, balanceWidth - 18)
+      let lineY = y + 51
+      for (const entry of section.detail) {
+        font(8, false, lightInk)
+        fitted(entry.label, x + 9, lineY, balanceWidth * 0.6 - 12)
+        font(8.5, true)
+        fitted(entry.value, x + balanceWidth - 8, lineY, balanceWidth * 0.4 - 10, 'right')
+        lineY += 12
+      }
+      rule(x, lineY - 7, balanceWidth)
+      balanceBottom = Math.max(balanceBottom, lineY)
+    }
+    y = balanceBottom + 16
+    for (const group of report.overview) {
+      font(11, true)
+      doc.text(group.title, margin, y)
+      const major = group.metrics.slice(0, 2)
+      const minor = group.metrics.slice(2)
+      const gap = 8
+      const majorWidth = (bodyWidth - gap) / 2
+      major.forEach(({ label, value }, i) => {
+        const x = margin + i * (majorWidth + gap)
+        fill(x, y + 8, majorWidth, 35, group.title === 'Sales' ? tint : ZEBRA)
+        font(8.5, true, lightInk)
+        fitted(label, x + 9, y + 20, majorWidth - 18)
+        font(17, true)
+        fitted(value, x + 9, y + 35, majorWidth - 18)
+      })
+      const minorWidth = bodyWidth / Math.max(1, minor.length)
+      minor.forEach(({ label, value }, i) => {
+        const x = margin + i * minorWidth
+        font(8, false, lightInk)
+        fitted(label, x, y + 56, minorWidth - 7)
+        font(10, true)
+        fitted(value, x, y + 68, minorWidth - 7)
+      })
+      const end = y + (minor.length ? 78 : 51)
+      rule(margin, end, bodyWidth)
+      y = end + 17
+    }
+    contentsY = y + 3
+  }
+
+  function overviewContents() {
+    if (!contents.length) return
+    doc.setPage(1)
+    font(10, true)
+    doc.text('In this report', margin, contentsY)
+    const width = (bodyWidth - 24) / 2
+    contents.forEach(({ title, page }, index) => {
+      const col = index % 2
+      const x = margin + col * (width + 24)
+      const y = contentsY + 18 + Math.floor(index / 2) * 19
+      font(8.5, true, accent)
+      fitted(title, x, y, width - 30)
+      doc.text(String(page), x + width, y, { align: 'right' })
+      rule(x, y + 5, width)
+      doc.link(x, y - 10, width, 17, { pageNumber: page })
+    })
+  }
+
+  function tablePages(group: MonthlyAnalysis['group']) {
+    const sections = report.analysis.filter((section) => section.group === group)
+    if (!sections.length) {
+      if (group !== 'items') return
+      sectionStart('Items and rates')
+      font(9, false, lightInk)
+      doc.text('No items or materials recorded this month.', margin, 80)
+      return
+    }
+    const items = group === 'items'
+    const activity = group === 'activity'
+    const grouped = items || group === 'balances'
+    if (!items && !activity && sections.every((section) => !section.rows.length)) return
+    const pageTitle = group === 'balances' ? 'Balances by party' : items ? 'Items and rates' : sections[0].title ?? 'Monthly detail'
+    const top = 68
+    function startPage(continued = false) {
+      if (continued) {
+        doc.addPage()
+        pageHeading(pageTitle, 'Continued')
+      } else {
+        sectionStart(pageTitle)
+      }
+      return top
+    }
+    const widthsFor = (section: MonthlyAnalysis) => {
+      const weights = section.columns.map((col, i) => col.width ?? (i === 0 ? 34 : 66 / (section.columns.length - 1)))
+      const weightTotal = weights.reduce((a, b) => a + b, 0)
+      return weights.map((width) => width * bodyWidth / weightTotal)
+    }
+    // Try standard spacing first. Compact only an item section that would otherwise spill.
+    const standardItemsHeight = items ? sections.reduce((sum, section) => {
+      const widths = widthsFor(section)
+      const measured = [...section.rows, ...(section.footerRow ? [section.footerRow] : [])]
+      return sum + 39 + measured.reduce((height, cells, index) => {
+        font(8.3, Boolean(section.footerRow && index === measured.length - 1))
+        const lines = Math.max(...cells.map((cell, i) => section.columns[i].align === 'right' ? 1 : doc.splitTextToSize(String(cell || ' '), widths[i] - 8).length))
+        return height + 10.2 * lines + 8
+      }, 0)
+    }, 0) : 0
+    const compact = items && standardItemsHeight > bottom - top
+    let y = startPage()
+    for (const section of sections) {
+      const widths = widthsFor(section)
+      const lineHeight = compact ? 9 : 10.2
+      const cellPadding = compact ? 2.5 : 4
+      const fontSize = compact ? 7.6 : 8.3
+      function tableHead(repeated = false) {
+        if (grouped) {
+          font(9, true)
+          doc.text(`${section.title}${repeated ? ' (continued)' : ''}`, margin, y + 8)
+          y += 13
+        }
+        fill(margin, y, bodyWidth, 15)
+        font(7.5, true, lightInk)
+        let x = margin
+        section.columns.forEach((col, i) => {
+          const right = col.align === 'right'
+          fitted(col.header, right ? x + widths[i] - 4 : x + 4, y + 10, widths[i] - 8, right ? 'right' : 'left')
+          x += widths[i]
+        })
+        y += 15
+      }
+      function parseRow(cells: Array<string | number>) {
+        const entries = section.columns.map((_, i) => String(cells[i] ?? '').split('\n'))
+        const bands = Math.max(...entries.map((cell) => cell.length))
+        const lines: string[][] = entries.map(() => [])
+        // Match each named item with its quantity and rate even when a name wraps.
+        for (let band = 0; band < bands; band++) {
+          const bandCells = entries.map((entry, i): string[] => section.columns[i].align === 'right'
+            ? [entry[band] ?? ''] : doc.splitTextToSize(entry[band] || ' ', widths[i] - 8))
+          const bandHeight = Math.max(...bandCells.map((entry) => entry.length))
+          bandCells.forEach((cell, i) => {
+            for (let line = 0; line < bandHeight; line++) lines[i].push(cell[line] ?? '')
+          })
+        }
+        return lines
+      }
+      if (y + 65 > bottom) y = startPage(true)
+      if (section.note) {
+        font(8, false, lightInk)
+        const note: string[] = doc.splitTextToSize(section.note, bodyWidth)
+        note.forEach((line, index) => doc.text(line, margin, y + 8 + index * 10))
+        y += note.length * 10 + 5
+      }
+      tableHead()
+
+      function prepare(cells: Array<string | number>, total = false) {
+        const isDay = activity && Boolean(cells[0])
+        font(fontSize, total || isDay)
+        const lines = parseRow(cells)
+        const count = Math.max(...lines.map((cell) => cell.length))
+        return { cells, total, isDay, lines, count, height: count * lineHeight + 2 * cellPadding }
+      }
+      type TableRow = ReturnType<typeof prepare>
+      function drawRow(row: TableRow, offset: number, take: number, shaded = false) {
+        const height = take * lineHeight + 2 * cellPadding
+        if (row.total || row.isDay || shaded) fill(margin, y, bodyWidth, height, row.isDay ? tint : ZEBRA)
+        if (row.total) rule(margin, y, bodyWidth)
+        font(fontSize, row.total || row.isDay)
+        let x = margin
+        row.lines.forEach((cell, i) => {
+          const right = section.columns[i].align === 'right'
+          cell.slice(offset, offset + take).forEach((line, n) => {
+            if (line.trim()) fitted(line, right ? x + widths[i] - 4 : x + 4, y + cellPadding + fontSize + n * lineHeight, widths[i] - 8, right ? 'right' : 'left')
+          })
+          x += widths[i]
+        })
+        y += height
+      }
+      const rows = section.rows.map((cells) => prepare(cells))
+      if (section.footerRow) rows.push(prepare(section.footerRow, true))
+      if (!section.rows.length) {
+        font(8, false, lightInk)
+        doc.text('No records this month.', margin + 4, y + 10)
+        y += 16
+      }
+      const pageBodyHeight = bottom - top - (grouped ? 28 : 15)
+      let activeDay = ''
+      function continueTable(showDay: boolean) {
+        y = startPage(true)
+        tableHead(true)
+        if (activity && showDay && activeDay) {
+          const heading = prepare([activeDay, 'Continued', '', ''])
+          drawRow(heading, 0, heading.count)
+        }
+      }
+      for (const [index, row] of rows.entries()) {
+        const next = rows[index + 1]
+        const keepWithNext = next && (row.isDay || next.total) ? next.height : 0
+        const wholeHeight = row.height + keepWithNext
+        const contextHeight = activity && !row.isDay && activeDay ? 2 * lineHeight + 2 * cellPadding : 0
+        if (y + wholeHeight > bottom && wholeHeight + contextHeight <= pageBodyHeight) {
+          continueTable(!row.isDay)
+        }
+        if (row.isDay) activeDay = String(row.cells[0])
+        let offset = 0
+        while (offset < row.count) {
+          const remaining = Math.floor((bottom - y - 2 * cellPadding) / lineHeight)
+          if (remaining < 1) {
+            continueTable(!row.isDay || offset > 0)
+            continue
+          }
+          const take = Math.min(row.count - offset, remaining)
+          drawRow(row, offset, take, index % 2 === 1)
+          offset += take
+        }
+      }
+      y += grouped ? 13 : 0
+    }
+  }
+
+  doc.setProperties({ title: `Monthly ${renderChitty ? 'chitties' : 'report'} · ${report.monthLabel}`, author: 'Kapil Products' })
+  if (!renderChitty) {
+    overview()
+    for (const section of ['balances', 'sales', 'receipts', 'purchase', 'casting', 'items', 'activity', 'trends'] as const) tablePages(section)
+  }
+  const appendixTop = 66
+  const gap = 10
+  const columnWidth = (bodyWidth - gap) / 2
+  let module: MonthlyChitty['module'] | undefined
+  let y = appendixTop
+  let rowCount = 0
+  let row: Array<ChittyImage & { width: number; height: number }> = []
+  let firstAppendixPage = true
+  function appendixPage(continued: boolean) {
+    const title = `${module} chitties`
+    if (continued) {
+      doc.addPage()
+      pageHeading(title, 'Continued')
+    } else if (!module) {
+      pageHeading('Monthly chitties')
+    } else if (firstAppendixPage) {
+      pageHeading(title)
+      firstAppendixPage = false
+    } else {
+      sectionStart(title)
+    }
+    y = appendixTop
+    rowCount = 0
+  }
+  function writeRow() {
+    if (!row.length) return
+    const height = Math.max(...row.map((image) => image.height))
+    if (rowCount === 3 || y + height > bottom) appendixPage(true)
+    row.forEach((image, i) => {
+      doc.addImage(image.bytes, 'JPEG', margin + i * (columnWidth + gap), y, image.width, image.height)
+    })
+    y += height + gap
+    rowCount++
+    row = []
+  }
+  if (renderChitty && !report.chitties.length) {
+    appendixPage(false)
+    font(9, false, lightInk)
+    doc.text('No chitties for this month.', margin, 80)
+  }
+  if (renderChitty) for (const [index, entry] of report.chitties.entries()) {
+    if (module !== entry.module) {
+      writeRow()
+      module = entry.module
+      appendixPage(false)
+    }
+    const image = await renderChitty(entry, index)
+    const dimensions = doc.getImageProperties(image.bytes)
+    const ratio = dimensions.height / dimensions.width
+    const maxHeight = bottom - appendixTop
+    const width = Math.min(columnWidth, image.cssWidth * 0.75)
+    if (width * ratio > (maxHeight - gap) / 2) {
+      writeRow()
+      // A tall ticket gets its own row with more room for the original detail.
+      const fullWidth = Math.min(bodyWidth, image.cssWidth * 0.75, maxHeight / ratio)
+      row = [{ ...image, width: fullWidth, height: fullWidth * ratio }]
+      writeRow()
+    } else {
+      row.push({ ...image, width, height: width * ratio })
+      if (row.length === 2) writeRow()
+    }
+  }
+  writeRow()
+
+  const pages = doc.getNumberOfPages()
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i)
+    rule(margin, pageHeight - 37, bodyWidth)
+    font(8, false, lightInk)
+    doc.text(`Kapil Products  ·  ${report.monthLabel}`, margin, pageHeight - 22)
+    doc.text(`${i} / ${pages}`, pageWidth - margin, pageHeight - 22, { align: 'right' })
+  }
+  if (!renderChitty) overviewContents()
+  doc.setPage(1)
+  return doc
 }

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { toUserMessage } from '@/app/errors'
-import { invalidateAfterSupplierPurchaseWrite } from '@/app/query-invalidation'
+import { invalidateAfterSupplierPurchaseWrite, invalidateSalesPrintData } from '@/app/query-invalidation'
 import { prepareMuseDraftReview, rejectReviewedDraft, type ReviewSource } from '@/data/muse-draft-review'
 import { BillChitty } from '@/components/suppliers/bill-chitty'
 import { BillPrintLayout } from '@/components/billing/bill-print-layout'
@@ -32,6 +32,7 @@ export function MuseDraftReview({ source, id, intent, party, date, amount, canLo
       if (intent === 'reject') return rejectReviewedDraft(source, id, reason)
       if (!review || query.isFetching) throw new Error('Review has not loaded.')
       const current = await prepareMuseDraftReview(source, id)
+      if (current.blocked?.length) throw new Error(current.blocked.join(' '))
       if (current.fingerprint !== review.fingerprint) {
         throw new Error('The draft, bill number or balance changed. Refresh the preview and check it before saving.')
       }
@@ -40,11 +41,17 @@ export function MuseDraftReview({ source, id, intent, party, date, amount, canLo
         : undefined)
     },
     onSuccess: async () => {
-      toast.success(intent === 'reject' ? 'Draft rejected; reason saved.' : 'Draft confirmed and saved.')
+      const attached = review?.attachedReceiptCount ?? 0
+      toast.success(intent === 'reject' ? 'Draft rejected; reason saved.' : attached > 0
+        ? `Bill and ${attached} attached ${attached === 1 ? 'receipt' : 'receipts'} saved.` : 'Draft confirmed and saved.')
       const keys = ['customers-options', 'payment-customers', 'customer-auto-balance', 'transactions-page', 'customers-ledger',
         'company-report', 'dashboard', 'casting-sessions', 'casting-log', 'latest-casting-defaults', 'casting-session-drafts',
         'purchase-draft-suppliers', 'muse_purchase_action_drafts']
-      await Promise.all([invalidateAfterSupplierPurchaseWrite(client), ...keys.map((key) => client.invalidateQueries({ queryKey: [key] }))])
+      await Promise.all([
+        invalidateAfterSupplierPurchaseWrite(client),
+        ...(intent === 'confirm' && (source === 'sales-bill' || source === 'sales-payment') ? [invalidateSalesPrintData(client)] : []),
+        ...keys.map((key) => client.invalidateQueries({ queryKey: [key] })),
+      ])
       onDone()
     },
   })
@@ -66,6 +73,13 @@ export function MuseDraftReview({ source, id, intent, party, date, amount, canLo
           {query.isPending && <p role="status">Loading preview…</p>}
         </section>}
         {review?.view === 'sales-bill' && <div className="overflow-x-auto"><BillPrintLayout {...review.preview} /></div>}
+        {Boolean(review?.attachedReceiptCount) && <p className="px-1 text-xs text-slate-700">
+          Confirming this bill also posts its {review?.attachedReceiptCount} attached {review?.attachedReceiptCount === 1 ? 'receipt' : 'receipts'} on the dates shown. No separate approval is needed.
+        </p>}
+        {Boolean(review?.blocked?.length) && <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-2.5 text-sm text-amber-900">
+          <p className="font-semibold">Receipt review required. This preview is not ready to post.</p>
+          {review?.blocked?.map((message, index) => <p key={index}>{message}</p>)}
+        </div>}
         {review?.view === 'purchase-bill' && <BillChitty data={review.preview} mode="preview" density="dialog" />}
         {review?.view === 'casting' && <div className="mx-auto max-w-3xl"><CastingTicket session={review.preview} /></div>}
         {openingEdit && <fieldset disabled={action.isPending} className="mx-auto max-w-xl space-y-2 rounded-lg border bg-white p-4">
@@ -94,9 +108,9 @@ export function MuseDraftReview({ source, id, intent, party, date, amount, canLo
                 ? setOpeningEdit({ date: review.opening.date, kacha: (review.opening.kachaPaise / 100).toFixed(2), gst: (review.opening.gstPaise / 100).toFixed(2) })
                 : load.mutate()}>{load.isPending ? 'Opening…' : 'Load into editor'}</button>
             : <button type="button" className={buttonClass(intent === 'reject' ? 'danger' : 'primary')}
-                disabled={action.isPending || (intent === 'reject' ? !reason.trim() : !review || query.isFetching || query.isError)}
-                onClick={() => action.mutate()}>{action.isPending ? 'Working…' : intent === 'reject' ? 'Reject draft' : 'Confirm & Save'}</button>}
-          {intent === 'confirm' && action.isError && <button type="button" className={buttonClass('secondary')} onClick={() => { action.reset(); void query.refetch() }}>Refresh preview</button>}
+                disabled={action.isPending || (intent === 'reject' ? !reason.trim() : !review || query.isFetching || query.isError || Boolean(review.blocked?.length))}
+                onClick={() => action.mutate()}>{action.isPending ? 'Working…' : intent === 'reject' ? 'Reject draft' : review?.attachedReceiptCount ? 'Confirm bill & receipts' : 'Confirm & Save'}</button>}
+          {intent === 'confirm' && (action.isError || Boolean(review?.blocked?.length)) && <button type="button" className={buttonClass('secondary')} disabled={query.isFetching} onClick={() => { action.reset(); void query.refetch() }}>Refresh preview</button>}
         </div>
         {!canLoad && intent === 'load' && <p className="text-right text-xs text-slate-600">This draft cannot be loaded yet. See the preview message above for details.</p>}
       </footer>

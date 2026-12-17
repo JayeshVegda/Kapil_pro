@@ -97,4 +97,4 @@ Only four draft kinds: `payment`, `paid_on_behalf`, `settle_off`, `refund_receiv
 }
 ```
 
-Preserve batch order. Use Casting material names or aliases only. Unmatched materials require owner selection. Costs, yield and wastage are computed in the app; never stage a live session directly.
+Preserve batch order. Record the measured wire output even when it exceeds the recorded material weight. Use Casting material names or aliases only. Unmatched materials require owner selection. Costs, yield and wastage are computed in the app; never stage a live session directly.

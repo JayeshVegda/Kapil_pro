@@ -33,7 +33,7 @@ export function PurchaseReportPage({ asOfDate }: { asOfDate?: string }) {
   for (const bill of currentBills) {
     const days = Math.max(0, Math.floor((new Date(`${today}T00:00:00Z`).getTime() - new Date(`${bill.date}T00:00:00Z`).getTime()) / 86_400_000))
     const bucket = days <= 30 ? 0 : days <= 60 ? 1 : 2
-    if (bill.bardanPending && bill.duePaise > 0) bardanCounts[bucket] += 1
+    if (bill.bardanPending) bardanCounts[bucket] += 1
     if (bill.taxMode === 'rcm' && bill.date <= (asOfDate ?? today)) {
       const result = computeBillNet(bill.lines, bill.adjustments, bill.bardan, bill.taxMode, bill.gstRateBp)
       rcm.set(bill.date.slice(0, 7), (rcm.get(bill.date.slice(0, 7)) ?? 0) + result.rcmLiabilityPaise)

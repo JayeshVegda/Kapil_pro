@@ -83,6 +83,7 @@ export function buildPurchaseBillPresentation(
     lines: detail.lines.map((line) => {
       const memo = purchaseReceiptMemoText(line.receiptMemo ?? '')
       return {
+        id: line.id,
         itemName: receiptMemosInItemName && memo ? `${line.itemName} (${memo})` : line.itemName,
         weightG: line.weightG, rateMilli: line.rateMilli, amountPaise: line.amountPaise,
         bardanText: memo || undefined,

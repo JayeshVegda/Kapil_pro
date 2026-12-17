@@ -7,7 +7,6 @@ import {
   Check,
   Download,
   Edit3,
-  Flame,
   Package,
   Plus,
   Search,
@@ -22,7 +21,6 @@ import { toUserMessage } from '@/app/errors'
 import { invalidateAfterSupplierPurchaseWrite } from '@/app/query-invalidation'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { CastingItemsView } from '@/components/items/casting-items-view'
 import { ItemRowActions } from '@/components/items/item-row-actions'
 import { useModuleSettings } from '@/lib/use-module-settings'
 import {
@@ -60,10 +58,11 @@ export const Route = createFileRoute('/items')({
     if (search.tab !== 'purchase' && search.tab !== 'casting') return
     try {
       const settings = await loadModuleSettingsForGuard()
-      if ((search.tab === 'purchase' && !settings.purchaseEnabled) || (search.tab === 'casting' && !settings.castingEnabled)) {
-        toast.info(`${search.tab === 'purchase' ? 'Purchase' : 'Casting'} is turned off in Settings`)
+      if (!settings.purchaseEnabled && !settings.castingEnabled) {
+        toast.info('Materials is available when Purchase or Casting is enabled')
         throw redirect({ to: '/' })
       }
+      if (search.tab === 'casting') throw redirect({ to: '/items', search: { ...search, tab: 'purchase' } })
     } catch (error) { if (isRedirect(error)) throw error }
   },
   component: UnifiedItemsPage,
@@ -135,7 +134,8 @@ function UnifiedItemsPage() {
   const { purchaseEnabled, castingEnabled } = useModuleSettings()
   const searchParams = Route.useSearch()
 
-  const activeTab = searchParams.tab === 'purchase' && purchaseEnabled ? 'purchase' : searchParams.tab === 'casting' && castingEnabled ? 'casting' : 'selling'
+  const materialsEnabled = purchaseEnabled || castingEnabled
+  const activeTab = searchParams.tab === 'purchase' && materialsEnabled ? 'purchase' : 'selling'
 
   const updateSearch = (patch: Partial<z.infer<typeof searchSchema>>) => {
     const nextTab = 'tab' in patch ? patch.tab : activeTab
@@ -157,7 +157,7 @@ function UnifiedItemsPage() {
 
   // Pre-fetch counts for badge displays on the switcher tabs
   const sellingItemsQuery = useQuery({ queryKey: ITEMS_QUERY_KEY, queryFn: loadItemsWithUsage })
-  const purchaseItemsQuery = useQuery({ queryKey: ['purchase-items'], queryFn: listPurchaseItems, enabled: purchaseEnabled })
+  const purchaseItemsQuery = useQuery({ queryKey: ['purchase-items'], queryFn: listPurchaseItems, enabled: materialsEnabled })
 
   const sellingCount = (sellingItemsQuery.data ?? []).length
   const purchaseCount = (purchaseItemsQuery.data ?? []).length
@@ -190,7 +190,7 @@ function UnifiedItemsPage() {
               </span>
             </button>
 
-            {purchaseEnabled && <button
+            {materialsEnabled && <button
               type="button"
               onClick={() => updateSearch({ tab: 'purchase', q: undefined })}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
@@ -200,7 +200,7 @@ function UnifiedItemsPage() {
               }`}
             >
               <Package size={14} className={activeTab === 'purchase' ? 'text-blue-600' : 'text-muted-foreground'} />
-              <span>Purchase Items</span>
+              <span>Materials</span>
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold ${
                   activeTab === 'purchase' ? 'bg-blue-100 text-blue-800' : 'bg-secondary text-muted-foreground'
@@ -209,22 +209,16 @@ function UnifiedItemsPage() {
                 {purchaseCount}
               </span>
             </button>}
-            {castingEnabled && <button type="button" onClick={() => updateSearch({ tab: 'casting', q: undefined })} className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${activeTab === 'casting' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}><Flame size={14} /><span>Casting</span></button>}
+
           </div>
           <p className="font-mono text-xs tabular-nums text-slate-500">
-            {activeTab === 'selling' ? `${sellingActiveCount} active · ${sellingUsageCount} bill lines` : activeTab === 'purchase' ? `${purchaseActiveCount} active · ${purchaseCount} total` : 'Casting materials'}
+            {activeTab === 'selling' ? `${sellingActiveCount} active · ${sellingUsageCount} bill lines` : `${purchaseActiveCount} active · ${purchaseCount} total`}
           </p>
         </div>
       </section>
 
       {/* 2. ACTIVE VIEW CONTAINER */}
-      {activeTab === 'selling' ? (
-        <SellingItemsView />
-      ) : activeTab === 'purchase' ? (
-        <PurchaseItemsView />
-      ) : (
-        <CastingItemsView />
-      )}
+      {activeTab === 'selling' ? <SellingItemsView /> : <PurchaseItemsView />}
     </div>
   )
 }
@@ -715,6 +709,8 @@ function PurchaseItemsView() {
   const [query, setQuery] = useState(searchParams.q ?? '')
   const [filter, setFilter] = useState<PurchaseItemFilter>(searchParams.purchaseFilter ?? 'all')
   const [newItemName, setNewItemName] = useState('')
+  const [newCastingEnabled, setNewCastingEnabled] = useState(true)
+  const [editCastingEnabled, setEditCastingEnabled] = useState(true)
   const [addOpen, setAddOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingName, setEditingName] = useState('')
@@ -821,24 +817,25 @@ function PurchaseItemsView() {
   }, [allItems, statsByNameKey])
 
   const createMutation = useMutation({
-    mutationFn: async (name: string) => createPurchaseItem(name),
+    mutationFn: async (name: string) => createPurchaseItem(name, newCastingEnabled),
     onSuccess: async () => {
       setNewItemName('')
+      setNewCastingEnabled(true)
       setAddOpen(false)
-      setStatusText('Scrap item created successfully.')
+      setStatusText('Material created successfully.')
       await invalidateAfterSupplierPurchaseWrite(queryClient)
     },
     onError: (err) => setStatusText(toUserMessage(err)),
   })
 
   const renameMutation = useMutation({
-    mutationFn: async ({ id, name, aliases }: { id: string; name: string; aliases: string }) => renamePurchaseItem(id, name, aliases),
+    mutationFn: async ({ id, name, aliases }: { id: string; name: string; aliases: string }) => renamePurchaseItem(id, name, aliases, editCastingEnabled),
     onSuccess: async () => {
       setEditingId(null)
       setEditingName('')
       setEditingAliases('')
       setRowError('')
-      setStatusText('Scrap item renamed successfully.')
+      setStatusText('Material renamed successfully.')
       await invalidateAfterSupplierPurchaseWrite(queryClient)
     },
     onError: (err) => setRowError(toUserMessage(err)),
@@ -847,7 +844,7 @@ function PurchaseItemsView() {
   const toggleActiveMutation = useMutation({
     mutationFn: async ({ id, active }: { id: string; active: boolean }) => setPurchaseItemActive(id, active),
     onSuccess: async () => {
-      setStatusText('Scrap item status updated.')
+      setStatusText('Material status updated.')
       await invalidateAfterSupplierPurchaseWrite(queryClient)
     },
     onError: (err) => setStatusText(toUserMessage(err)),
@@ -857,7 +854,7 @@ function PurchaseItemsView() {
     mutationFn: async (item: { id: string; billCount: number }) => item.billCount > 0 ? setPurchaseItemActive(item.id, false) : deletePurchaseItem(item.id),
     onSuccess: async () => {
       setItemToDelete(null)
-      setStatusText('Scrap item deleted successfully.')
+      setStatusText('Material deleted successfully.')
       await invalidateAfterSupplierPurchaseWrite(queryClient)
     },
     onError: (err) => {
@@ -967,6 +964,7 @@ function PurchaseItemsView() {
             className={`${inputClass} mt-1`}
           />
           </label>
+          <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={newCastingEnabled} onChange={(event) => setNewCastingEnabled(event.target.checked)} /> Available in Casting</label>
           <div className="flex justify-end gap-2">
           <button type="button" onClick={() => setAddOpen(false)} className={`${buttonClass('secondary')} h-9 text-xs`}>Cancel</button>
           <button
@@ -983,7 +981,12 @@ function PurchaseItemsView() {
 
       {/* 3. MAIN TABLE CARD */}
       <section className="rounded-xl border border-border bg-card p-3 shadow-xs overflow-hidden">
-        {isLoading ? (
+        {itemsQuery.isError ? (
+          <div className="space-y-2 py-8 text-center" role="alert">
+            <p className="text-sm text-destructive">The Materials catalogue could not load.</p>
+            <button type="button" className={buttonClass('secondary')} onClick={() => void itemsQuery.refetch()}>Retry</button>
+          </div>
+        ) : isLoading ? (
           <div className="py-16 text-center text-sm text-muted-foreground animate-pulse">
             Loading scrap items catalog…
           </div>
@@ -992,7 +995,7 @@ function PurchaseItemsView() {
             <table className="w-full min-w-[840px] text-xs">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  <th className="px-3 py-2">Scrap Item Name</th>
+                  <th className="px-3 py-2">Material Name</th>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2 text-right">Bills Used</th>
                   <th className="px-3 py-2 text-right">30D Weight</th>
@@ -1042,6 +1045,7 @@ function PurchaseItemsView() {
                                 className="h-7 w-52 rounded-md border border-primary bg-background px-2 text-xs font-semibold text-foreground outline-none ring-2 ring-primary/20"
                               />
                               <input value={editingAliases} onChange={(e) => setEditingAliases(e.target.value)} placeholder="Other names, comma separated" aria-label="Purchase item aliases" className={`${inputClass} h-7 w-52 text-xs`} />
+            <div className="mt-2 flex items-center gap-2 text-xs"><input id="editing-casting-enabled" type="checkbox" checked={editCastingEnabled} onChange={(event) => setEditCastingEnabled(event.target.checked)} /><label htmlFor="editing-casting-enabled">Available in Casting</label></div>
                               <button
                                 type="button"
                                 aria-label="Confirm rename"
@@ -1068,18 +1072,20 @@ function PurchaseItemsView() {
                           ) : (
                             <div className="flex items-center gap-2">
                               <span className="font-bold text-sm text-foreground">{item.name}</span>
+                              {item.castingEnabled && <span className="rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">Casting</span>}
                               {item.aliases && <span className="max-w-48 truncate text-xs text-muted-foreground" title={item.aliases}>· {item.aliases.replace(/\n/g, ', ')}</span>}
                               <button
                                 type="button"
-                                aria-label={`Rename ${item.name}`}
+                                aria-label={`Edit ${item.name}`}
                                 onClick={() => {
                                   setEditingId(item.id)
                                   setEditingName(item.name)
                                   setEditingAliases(item.aliases ?? '')
+                                  setEditCastingEnabled(item.castingEnabled === true)
                                   setRowError('')
                                 }}
                                 className="rounded p-1 text-muted-foreground/60 transition hover:bg-secondary hover:text-foreground"
-                                title="Rename item"
+                                title="Edit material"
                               >
                                 <Edit3 size={13} />
                               </button>
@@ -1201,7 +1207,7 @@ function PurchaseItemsView() {
           onOpenChange={(open) => {
             if (!open) setItemToDelete(null)
           }}
-          title={<span>Delete Scrap Item: <strong className="text-foreground">{itemToDelete.name}</strong></span>}
+          title={<span>Delete Material: <strong className="text-foreground">{itemToDelete.name}</strong></span>}
           description={
             itemToDelete.billCount > 0 ? (
               <div className="space-y-2">
