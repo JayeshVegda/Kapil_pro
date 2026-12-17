@@ -26,6 +26,7 @@ import {
 } from '@/domain/supplier-settlement'
 import {
   computeBillNet,
+  syncBardanWithLines,
 } from '@/domain/supplier-purchases'
 import {
   buildSupplierLedger,
@@ -677,8 +678,18 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       if (keepId) claimedLineIds.add(keepId)
       return { line, keepId, recordId: keepId || generateRecordId() }
     })
+    const syncedBardan = syncBardanWithLines(
+      activeBardan,
+      lineOps.filter(({ keepId }) => Boolean(keepId)).map(({ line, keepId }) => ({ id: keepId, rateMilli: line.rateMilli })),
+    )
+    const changedBardan = syncedBardan.flatMap((after, index) => {
+      const before = activeBardan[index]
+      if (after === before) return []
+      if (after.creditPaise <= 0) throw new Error('Update or void the linked Bardan settlement before saving this rate.')
+      return [{ before, after }]
+    })
     for (const { line, keepId } of lineOps) {
-      const entries = activeBardan.filter((entry) => keepId && entry.rateLineId === keepId)
+      const entries = syncedBardan.filter((entry) => keepId && entry.rateLineId === keepId)
       const deductions = entries.filter((entry) => entry.method === 'deduct')
       const count = purchaseReceiptBagCount(line.receiptMemo ?? oldMemos[keepId])
       const settled = entries.reduce((sum, entry) => sum + (entry.bagCount ?? 0), 0)
@@ -691,6 +702,25 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
     }
     if (activeBardan.some((entry) => entry.rateLineId && !claimedLineIds.has(entry.rateLineId))) {
       throw new Error('Void or move the Bardan settlement before removing its item line.')
+    }
+    const advancePayments = new Map<string, PBRow>()
+    if (changedBardan.some(({ after }) => after.method === 'advance')) {
+      const detailSnapshot: PurchaseBillDetail = {
+        bill: mapBill(beforeBill),
+        lines: [],
+        adjustments: [],
+        bardan: activeBardan,
+        voidedBardan: savedBardan.filter((entry) => entry.cancelled),
+        allocations: [],
+      }
+      for (const { before } of changedBardan) {
+        if (before.method !== 'advance') continue
+        const payment = await linkedBardanAdvance(detailSnapshot, before)
+        if (!payment || bool(payment.cancelled)) {
+          throw new Error('Void or restore the linked Bardan advance before changing this line rate.')
+        }
+        advancePayments.set(before.id, payment)
+      }
     }
     billPayload.private_note = formatPurchaseLineMemos(billPayload.private_note, Object.fromEntries(lineOps.map(({ line, keepId, recordId }) => [recordId, line.receiptMemo ?? (keepId ? oldMemos[keepId] ?? '' : '')])))
 
@@ -738,6 +768,37 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
         type: adjustment.type,
         amount_paise: adjustment.amountPaise,
         note: adjustment.note ?? '',
+      })
+    }
+
+    // Update linked supplier_payments before purchase_bardan so server validation sees matching amounts.
+    for (const { before, after } of changedBardan) {
+      const payment = advancePayments.get(before.id)
+      if (payment) {
+        const paymentPatch = { amount_paise: after.creditPaise }
+        batch.collection('supplier_payments').update(payment.id, paymentPatch)
+        batch.collection('purchase_audit_log').create({
+          collection: 'supplier_payments',
+          record_id: payment.id,
+          action: 'update',
+          before_json: JSON.stringify(payment),
+          after_json: JSON.stringify({ ...payment, ...paymentPatch }),
+          actor: currentActor(),
+        })
+      }
+      const bardanPatch = {
+        rate_milli: after.rateMilli,
+        credit_paise: after.creditPaise,
+        revision: (before.revision ?? 0) + 1,
+      }
+      batch.collection('purchase_bardan').update(after.id, bardanPatch)
+      batch.collection('purchase_audit_log').create({
+        collection: 'purchase_bardan',
+        record_id: after.id,
+        action: 'update',
+        before_json: JSON.stringify(before),
+        after_json: JSON.stringify(after),
+        actor: currentActor(),
       })
     }
 
@@ -864,8 +925,7 @@ async function saveBardan(input: PurchaseBardanEntryInput | { billId: string }, 
         }
         const deducts = input.method === 'deduct'
         const moneyMethod = deducts || input.method === 'advance'
-        const matchingPrevious = previous?.rateLineId === line.id && previous?.method === input.method
-        const rate = matchingPrevious ? previous.rateMilli : line.rateMilli
+        const rate = line.rateMilli
         const credit = moneyMethod ? lineAmountPaise(input.bardanG, rate) : 0
         const cash = input.method === 'cash_back' ? input.cashAmountPaise ?? 0 : 0
         if (moneyMethod && (credit <= 0 || input.rateMilli !== rate)) throw new Error('The item rate changed. Reopen Bardan and check the rate.')

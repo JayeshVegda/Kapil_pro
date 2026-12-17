@@ -149,14 +149,22 @@ export function getChittyMaterialRows(data: Pick<BillChittyData, 'lines' | 'bard
     const deductions = entries.filter((entry) => entry.method === 'deduct')
     const lessG = deductions.reduce((sum, entry) => sum + entry.bardanG, 0)
     const creditPaise = deductions.reduce((sum, entry) => sum + entry.creditPaise, 0)
+    const mismatchRates = [...new Set(
+      deductions
+        .filter((entry) => entry.rateMilli > 0 && entry.rateMilli !== line.rateMilli)
+        .map((entry) => `${formatChittyRate(entry.rateMilli)}/kg`),
+    )]
     return {
       ...line, lessG, creditPaise,
-      settlementLabels: entries.flatMap((entry) => {
-        if (entry.method === 'in_kind') return ['Settled in kind']
-        if (entry.method === 'cash_back') return [`Cash memo · ${formatPaiseInr(entry.cashAmountPaise)}`]
-        if (entry.method === 'advance') return [`Pool credit · ${formatPaiseInr(entry.creditPaise)}`]
-        return []
-      }),
+      settlementLabels: [
+        ...(mismatchRates.length > 0 ? [`Bardan @ ${mismatchRates.join(', ')}`] : []),
+        ...entries.flatMap((entry) => {
+          if (entry.method === 'in_kind') return ['Settled in kind']
+          if (entry.method === 'cash_back') return [`Cash memo · ${formatPaiseInr(entry.cashAmountPaise)}`]
+          if (entry.method === 'advance') return [`Pool credit · ${formatPaiseInr(entry.creditPaise)}`]
+          return []
+        }),
+      ],
       bags: purchaseReceiptBagCount(line.bardanText) || entries.reduce((sum, entry) => sum + (entry.bagCount ?? 0), 0),
       grossG: line.weightG - lessG,
       netPaise: line.amountPaise - creditPaise,

@@ -64,13 +64,14 @@ export function AddBardanModal({ billId, onClose, draft, entry }: { billId: stri
   const remainingBags = selectedLine ? remainingPurchaseBags(selectedLine, otherEntries) : 0
   const bagCount = bagCountText === null ? remainingBags : purchaseReceiptBagCount(bagCountText)
   const grams = /^\d{1,9}(?:\.\d{1,3})?$/.test(kgStr.trim()) ? Math.round(Number(kgStr) * 1000) : 0
-  const rateMilli = entry && selectedLine?.id === entry.rateLineId && method === entry.method ? entry.rateMilli : selectedLine?.rateMilli ?? 0
+  const rateMilli = selectedLine?.rateMilli ?? entry?.rateMilli ?? 0
   const creditPaise = method === 'deduct' || method === 'advance' ? lineAmountPaise(grams, rateMilli) : 0
   const cashPaise = method === 'cash_back' && /^\d{1,10}(?:\.\d{1,2})?$/.test(cashStr.trim()) ? rupeesToPaise(Number(cashStr)) : 0
   const needsRate = method === 'deduct' || method === 'advance'
   const canSave = Boolean(bill && !bill.bill.cancelled && selectedLine && grams > 0 && (!needsRate || creditPaise > 0) && (method !== 'cash_back' || cashPaise > 0) && (!bagCountText?.trim() || bagCount > 0)
     && (!expectedCount || (bagCount > 0 && bagCount <= remainingBags)))
   const revisedNet = bill && method === 'deduct' ? computeBillNet(lines, bill.adjustments, [...otherEntries, { method, creditPaise, cashAmountPaise: 0 }], bill.bill.taxMode, bill.bill.gstRateBp).netPaise : null
+  const rateUpdated = Boolean(entry && needsRate && rateMilli > 0 && entry.rateMilli !== rateMilli)
 
   const addMutation = useMutation({
     mutationFn: async () => {
@@ -175,6 +176,7 @@ export function AddBardanModal({ billId, onClose, draft, entry }: { billId: stri
             {method === 'deduct' && (
               <>
                 {grams / 1000} kg × ₹{rateMilli / 1000}/kg = <strong className="font-mono">{formatPaiseInr(creditPaise)}</strong>
+                {rateUpdated && <span className="block text-amber-800">Updated from saved ₹{entry!.rateMilli / 1000}/kg to current bill rate.</span>}
                 {revisedNet !== null && <span className="block">Revised bill net {formatPaiseInr(revisedNet)}</span>}
               </>
             )}

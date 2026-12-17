@@ -297,6 +297,20 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toMatch(/Round off|Adjustments total|Bardan total|Supplier invoice no\.|Bag weight memo|Vehicle no\./)
     expect(html).toContain('₹101.00')
   })
+
+  it('notes mismatched historical bardan deduction rate inline', () => {
+    const data: BillChittyData = {
+      ...sampleData(),
+      taxMode: 'none',
+      gstRateBp: 0,
+      adjustments: [],
+      paidRows: [],
+      lines: [{ id: 'L1', itemName: 'Aux Chol', weightG: 917_850, rateMilli: 737_400, amountPaise: 67_682_259 }],
+      bardan: [{ rateLineId: 'L1', bagCount: 23, bardanG: 2000, rateMilli: 725_000, method: 'deduct', creditPaise: 145_000, cashAmountPaise: 0, date: '2026-12-15', note: '' }],
+    }
+    const html = renderToStaticMarkup(<BillChitty data={data} />)
+    expect(html).toContain('Bardan @ ₹725/kg')
+  })
 })
 
 describe('BillChittyKpiBox', () => {

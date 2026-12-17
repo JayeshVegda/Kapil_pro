@@ -1,4 +1,4 @@
-import { applyBasisPoints, MAX_PURCHASE_BILL_PAISE, sumPaise } from './supplier-units'
+import { applyBasisPoints, lineAmountPaise, MAX_PURCHASE_BILL_PAISE, sumPaise } from './supplier-units'
 import { removePurchaseLineMemoMetadata } from './purchase-receipt-memos'
 
 /**
@@ -175,4 +175,31 @@ export function computeBillNet(
     roundOffPaise,
     netPaise: finalNetPaise,
   }
+}
+
+/** Keep line-linked deduct/advance Bardan credits aligned with their bill line's current rate. */
+export function syncBardanWithLines<T extends {
+  rateLineId?: string
+  bardanG: number
+  rateMilli: number
+  method: string
+  creditPaise: number
+}>(
+  bardan: readonly T[],
+  lines: ReadonlyArray<{ id?: string; rateMilli: number }>,
+): T[] {
+  const lineById = new Map<string, { id?: string; rateMilli: number }>()
+  for (const line of lines) {
+    if (line.id) lineById.set(line.id, line)
+  }
+  return bardan.map((entry) => {
+    if (!entry.rateLineId || (entry.method !== 'deduct' && entry.method !== 'advance')) return entry
+    const line = lineById.get(entry.rateLineId)
+    if (!line || !(line.rateMilli > 0) || entry.rateMilli === line.rateMilli) return entry
+    return {
+      ...entry,
+      rateMilli: line.rateMilli,
+      creditPaise: lineAmountPaise(entry.bardanG, line.rateMilli),
+    }
+  })
 }

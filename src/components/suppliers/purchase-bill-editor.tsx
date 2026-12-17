@@ -50,6 +50,7 @@ import {
   formatPrivateNoteWithBags,
   parseBagsAtReceiptKg,
   resolveTaxModeForPool,
+  syncBardanWithLines,
   type PurchaseAdjustmentType,
   type PurchaseTaxMode,
   type SupplierPool,
@@ -826,16 +827,24 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     } catch { return null }
   }, [draftBardan, parsedLines, date, draftId])
 
+  const editedBardan = useMemo(() => {
+    if (!editBillId) return []
+    return syncBardanWithLines(
+      editBillQuery.data?.bardan ?? [],
+      parsedLines.map((line) => ({ id: line.id, rateMilli: line.rateMilli })),
+    )
+  }, [editBillId, editBillQuery.data?.bardan, parsedLines])
+
   const billNet = useMemo(() => {
     const gstRateBp = taxMode === 'none' ? 0 : percentToBasisPoints(gstRatePercent)
     return computeBillNet(
       parsedLines.map((l) => ({ amountPaise: l.amountPaise })),
       parsedAdjustments.map((a) => ({ type: a.type, amountPaise: a.amountPaise })),
-      editBillId ? (editBillQuery.data?.bardan ?? []) : (parsedDraftBardan ?? []),
+      editBillId ? editedBardan : (parsedDraftBardan ?? []),
       taxMode,
       gstRateBp,
     )
-  }, [parsedLines, parsedAdjustments, taxMode, gstRatePercent, editBillQuery.data, editBillId, parsedDraftBardan])
+  }, [parsedLines, parsedAdjustments, taxMode, gstRatePercent, editedBardan, editBillId, parsedDraftBardan])
 
   // Vilaity benchmark rate for the current date
   const vilaityBenchmark = useMemo(() => {
@@ -885,7 +894,9 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
       bills: [...input.bills.filter((bill) => bill.id !== previewBillId), { ...oldBill, id: previewBillId, date, created: oldBill?.created ?? '9999-12-31 23:59:59', pool, taxMode, gstRateBp: taxMode === 'none' ? 0 : percentToBasisPoints(gstRatePercent) }],
       lines: [...input.lines.filter((line) => line.billId !== previewBillId), ...parsedLines.filter((line) => line.itemName.trim() && line.weightG > 0 && line.rateMilli > 0).map((line) => ({ billId: previewBillId, amountPaise: line.amountPaise }))],
       adjustments: [...input.adjustments.filter((adjustment) => adjustment.billId !== previewBillId), ...parsedAdjustments.filter((adjustment) => adjustment.amountPaise !== 0).map((adjustment) => ({ billId: previewBillId, type: adjustment.type, amountPaise: adjustment.amountPaise }))],
-      bardan: editBillId ? input.bardan : [...input.bardan, ...(parsedDraftBardan ?? []).map((entry) => ({ ...entry, billId: previewBillId }))],
+      bardan: editBillId
+        ? [...input.bardan.filter((entry) => entry.billId !== previewBillId), ...editedBardan]
+        : [...input.bardan, ...(parsedDraftBardan ?? []).map((entry) => ({ ...entry, billId: previewBillId }))],
       payments: paidPaise > 0 ? [...input.payments, { id: previewPaymentId, date: paymentDate, created: '9999-12-31 23:59:59', pool, kind: 'payment', amountPaise: paidPaise }] : input.payments,
       allocations: paidPaise > 0 && billNet.netPaise > 0 ? [...input.allocations, { paymentId: previewPaymentId, billId: previewBillId, amountPaise: Math.min(paidPaise, billNet.netPaise) }] : input.allocations,
     })
@@ -904,7 +915,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
         return { date: credit.date, hasNote: hasPurchasePaymentNote(proposed ? paymentNote : payment?.privateNote), creditLabel: proposed ? undefined : purchaseChittyCreditLabel(payment?.kind, credit.reference, Boolean(payment)), mode: proposed ? paymentMode : payment?.mode ?? '', reference: proposed ? paymentReference : payment?.reference || credit.reference || '', amountPaise: credit.amountPaise, pinned: credit.pinned }
       }),
     }
-  }, [supplierBundleQuery.data, editBillId, billDayPaymentPaise, paymentMode, paymentReference, paymentNote, paymentDate, date, pool, taxMode, gstRatePercent, parsedLines, parsedAdjustments, parsedDraftBardan, billNet.netPaise])
+  }, [supplierBundleQuery.data, editBillId, editedBardan, billDayPaymentPaise, paymentMode, paymentReference, paymentNote, paymentDate, date, pool, taxMode, gstRatePercent, parsedLines, parsedAdjustments, parsedDraftBardan, billNet.netPaise])
 
   const memoBagsKg = parseFloat(bagsAtReceiptStr)
   const billChittyData = useMemo<BillChittyData>(() => ({
@@ -920,13 +931,13 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     })),
     adjustments: parsedAdjustments.filter((adjustment) => adjustment.amountPaise !== 0).map((adjustment) => ({ type: adjustment.type, amountPaise: adjustment.amountPaise, note: adjustment.note.trim() || undefined })),
     bardan: editBillId
-      ? (editBillQuery.data?.bardan ?? []).map((entry) => ({ ...entry, itemName: editBillQuery.data?.lines.find((line) => line.id === entry.rateLineId)?.itemName }))
+      ? editedBardan.map((entry) => ({ ...entry, itemName: parsedLines.find((line) => line.id === entry.rateLineId)?.itemName ?? editBillQuery.data?.lines.find((line) => line.id === entry.rateLineId)?.itemName }))
       : (parsedDraftBardan ?? []).map((entry) => ({ ...entry, date: entry.date || date, itemName: entry.rateLineIndex === undefined ? undefined : parsedLines.filter((line) => line.itemName.trim() && line.weightG > 0 && line.rateMilli > 0)[entry.rateLineIndex]?.itemName })),
     paidRows: projectedSettlement?.paidRows ?? (!editBillId && billDayPaymentPaise > 0
       ? [{ date: paymentDate, hasNote: hasPurchasePaymentNote(paymentNote), mode: paymentMode, reference: paymentReference, amountPaise: Math.min(billDayPaymentPaise, billNet.netPaise), pinned: true }]
       : []),
     advancePaise: projectedSettlement?.advancePaise ?? (!editBillId ? Math.max(0, billDayPaymentPaise - billNet.netPaise) : undefined),
-  }), [inNoPreview, date, supplierName, pool, taxMode, gstRatePercent, supplierBillNo, memoBagsKg, vehicleNo, parsedLines, parsedAdjustments, editBillQuery.data, editBillId, parsedDraftBardan, projectedSettlement, billDayPaymentPaise, paymentDate, paymentMode, paymentReference, paymentNote, billNet.netPaise])
+  }), [inNoPreview, date, supplierName, pool, taxMode, gstRatePercent, supplierBillNo, memoBagsKg, vehicleNo, parsedLines, parsedAdjustments, editBillQuery.data, editBillId, editedBardan, parsedDraftBardan, projectedSettlement, billDayPaymentPaise, paymentDate, paymentMode, paymentReference, paymentNote, billNet.netPaise])
 
   // Bardan "advance" entries mint a supplier payment in the bill's pool; moving
   // the bill to the other pool would strand that payment, so the pool is locked.
