@@ -220,12 +220,20 @@ describe('savePaymentFromDraft', () => {
 })
 
 describe('rejectPaymentDraft', () => {
-  it('scenario reject: marks only a still-pending draft rejected', async () => {
+  it('scenario reject: marks only a still-pending draft rejected with reason', async () => {
     draftCollection.getOne.mockResolvedValue(baseDraft())
 
-    await rejectPaymentDraft('draft000000000')
+    await rejectPaymentDraft('draft000000000', 'Wrong amount')
 
-    expect(draftCollection.update).toHaveBeenCalledWith('draft000000000', { status: 'rejected' })
+    expect(draftCollection.update).toHaveBeenCalledWith('draft000000000', {
+      status: 'rejected',
+      rejection_reason: 'Wrong amount',
+    })
+  })
+
+  it('refuses to reject with an empty reason', async () => {
+    await expect(rejectPaymentDraft('draft000000000', '   ')).rejects.toThrow(/rejection reason/i)
+    expect(draftCollection.update).not.toHaveBeenCalled()
   })
 
   it('refuses to flip a draft that is already dead (approved or rejected)', async () => {

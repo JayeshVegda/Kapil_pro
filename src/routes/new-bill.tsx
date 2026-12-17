@@ -1,6 +1,7 @@
 import { inputClass as baseInputClass } from '@/components/ui/form-control-classes'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { Plus, RefreshCw, Trash2, Sparkles, Check, X, ArrowRight, Eye } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
@@ -1370,9 +1371,20 @@ function NewBillPage() {
     void applyDraft({ ...routeDraftQuery.data, autoOpenPreview: Boolean(routePreview) })
   }, [routeDraftId, routePreview, routeDraftQuery.data, customersQuery.data, itemsQuery.data, applyDraft, navigate])
 
-  const dismissDraft = useCallback((draftId: string) => {
-    pb.collection('bill_drafts').update(draftId, { status: 'rejected' }).catch(() => null)
-    queryClient.invalidateQueries({ queryKey: ['bill-drafts-pending'] })
+  const dismissDraft = useCallback(async (draftId: string) => {
+    try {
+      await pb.collection('bill_drafts').update(draftId, {
+        status: 'rejected',
+        rejection_reason: 'Dismissed from new bill screen',
+      })
+      toast.success('Draft dismissed.')
+    } catch (error) {
+      toast.error(toUserMessage(error))
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ['bill-drafts-pending'] })
+      await queryClient.invalidateQueries({ queryKey: ['bill-drafts-pending-count'] })
+      await queryClient.invalidateQueries({ queryKey: ['bill-drafts-page'] })
+    }
   }, [queryClient])
 
   return (
@@ -1465,7 +1477,7 @@ function NewBillPage() {
                 </button>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 transition"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 transition"
                   onClick={() => void navigate({ to: '/new-bill', search: { draftId: draft.id } })}
                 >
                   <Check size={14} /> Review & Load
@@ -1473,7 +1485,7 @@ function NewBillPage() {
                 <button
                   type="button"
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-50 transition"
-                  onClick={() => dismissDraft(draft.id)}
+                  onClick={() => void dismissDraft(draft.id)}
                   title="Dismiss this draft"
                 >
                   <X size={14} />

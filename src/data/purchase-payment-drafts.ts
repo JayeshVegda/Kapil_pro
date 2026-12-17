@@ -30,7 +30,9 @@ export async function countPendingPurchasePaymentDrafts(): Promise<number> {
   return result.totalItems
 }
 export async function rejectPurchasePaymentDraft(id: string, reason: string): Promise<void> {
+  const explanation = reason.trim()
+  if (!explanation || explanation.length > 1000) throw new Error('Enter a rejection reason (1–1000 characters).')
   const draft = await loadPurchasePaymentDraft(id)
   if (draft.status !== 'pending_review') throw new Error('This draft was already processed.')
-  await pb.collection('purchase_payment_drafts').update(id, { status: 'rejected', notes: reason.trim() ? [draft.notes, `Rejected: ${reason.trim()}`].filter(Boolean).join('\n') : draft.notes })
+  await pb.collection('purchase_payment_drafts').update(id, { status: 'rejected', rejection_reason: explanation })
 }

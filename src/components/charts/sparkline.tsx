@@ -101,9 +101,9 @@ export function Sparkline({
     const pNext = points[i + 1]
     const pFuture = points[Math.min(points.length - 1, i + 2)]
 
-    let cp1x = pCurr.x + (pNext.x - pPrev.x) / 6
+    const cp1x = pCurr.x + (pNext.x - pPrev.x) / 6
     let cp1y = pCurr.y + (pNext.y - pPrev.y) / 6
-    let cp2x = pNext.x - (pFuture.x - pCurr.x) / 6
+    const cp2x = pNext.x - (pFuture.x - pCurr.x) / 6
     let cp2y = pNext.y - (pFuture.y - pCurr.y) / 6
 
     // Bound control points within inner vertical limits

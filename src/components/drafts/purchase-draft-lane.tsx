@@ -101,6 +101,6 @@ export function PurchaseDraftLane({ selected, onClose }: { selected?: PurchaseBi
         </div>}
       </DialogContent>
     </Dialog>
-    <ConfirmDialog open={Boolean(rejecting)} onOpenChange={(open) => { if (!open) setRejecting(null) }} title="Reject purchase bill draft?" tone="danger" confirmLabel="Reject Draft" pending={reject.isPending} onConfirm={() => reject.mutate()} description={<div className="space-y-2"><p>This proposal will stay in history and cannot be saved as a bill.</p><label className="block">Reason (optional)<input className={`${inputClass} mt-1`} value={reason} onChange={(event) => setReason(event.target.value)} /></label>{reject.isError && <p role="alert" className="text-rose-700">{reject.error instanceof Error ? reject.error.message : 'Could not reject draft.'}</p>}</div>} />
+    <ConfirmDialog open={Boolean(rejecting)} onOpenChange={(open) => { if (!open) setRejecting(null) }} title="Reject purchase bill draft?" tone="danger" confirmLabel="Reject Draft" pending={reject.isPending} onConfirm={() => reject.mutate()} description={<div className="space-y-2"><p>This proposal will stay in history and cannot be saved as a bill.</p><label className="block">Reason (required)<input className={`${inputClass} mt-1`} value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} /></label>{reject.isError && <p role="alert" className="text-rose-700">{reject.error instanceof Error ? reject.error.message : 'Could not reject draft.'}</p>}</div>} />
   </>
 }

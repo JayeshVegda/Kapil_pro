@@ -49,19 +49,53 @@ function emptyRows(): MaterialRow[] {
   }))
 }
 
+function evaluateArithmetic(expr: string): number {
+  let pos = 0
+  const parseExpr = (): number => {
+    let val = parseTerm()
+    while (pos < expr.length && (expr[pos] === '+' || expr[pos] === '-')) {
+      const op = expr[pos++]
+      const rhs = parseTerm()
+      val = op === '+' ? val + rhs : val - rhs
+    }
+    return val
+  }
+  const parseTerm = (): number => {
+    let val = parseFactor()
+    while (pos < expr.length && (expr[pos] === '*' || expr[pos] === '/')) {
+      const op = expr[pos++]
+      const rhs = parseFactor()
+      val = op === '*' ? val * rhs : val / rhs
+    }
+    return val
+  }
+  const parseFactor = (): number => {
+    if (expr[pos] === '+') { pos++; return parseFactor() }
+    if (expr[pos] === '-') { pos++; return -parseFactor() }
+    if (expr[pos] === '(') {
+      pos++
+      const val = parseExpr()
+      if (expr[pos] !== ')') return Number.NaN
+      pos++
+      return val
+    }
+    const start = pos
+    while (pos < expr.length && ((expr[pos] >= '0' && expr[pos] <= '9') || expr[pos] === '.')) pos++
+    if (pos === start) return Number.NaN
+    return Number(expr.slice(start, pos))
+  }
+  const result = parseExpr()
+  return pos === expr.length ? result : Number.NaN
+}
+
 // Utility to parse arithmetic expressions like "20+20"
 function parseExpression(val: string | number): number | undefined {
   if (typeof val === 'number') return val
   const clean = String(val ?? '').replace(/\s+/g, '')
   if (!clean) return 0
-  try {
-    if (/^[0-9.+\-*/()]+$/.test(clean)) {
-      const fn = new Function(`return (${clean})`)
-      const result = Number(fn())
-      return Number.isFinite(result) && result >= 0 ? result : undefined
-    }
-  } catch {
-    // Fall through to plain number parsing below.
+  if (/^[0-9.+\-*/()]+$/.test(clean)) {
+    const result = evaluateArithmetic(clean)
+    if (Number.isFinite(result) && result >= 0) return result
   }
   const parsed = Number(clean)
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined

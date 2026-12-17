@@ -14,7 +14,7 @@ This branch runs Kapil Billing entirely on one Windows PC. It does not require D
 Install Git and Node.js, restart PowerShell, then clone only the Windows branch:
 
 ```powershell
-git clone --branch kapil-windows --single-branch https://github.com/JayeshVegda/Kapil_pro.git C:\Kapil\kapil-windows
+git clone --branch windows-production --single-branch https://github.com/JayeshVegda/Kapil_pro.git C:\Kapil\kapil-windows
 cd C:\Kapil\kapil-windows
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 .\windows\setup.ps1

@@ -355,7 +355,7 @@ function PurchaseDashboardPage() {
     <div className="flex flex-wrap items-center gap-2">
       <Link
         to="/new-purchase-bill"
-        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700"
+        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
       >
         <Plus size={14} /> New Purchase Bill
       </Link>

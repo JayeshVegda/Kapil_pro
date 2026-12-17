@@ -28,9 +28,8 @@ onRecordCreateRequest((e) => {
   e.next()
 }, 'casting_session_drafts')
 
-// The separate rules migration has intentionally NOT been installed yet. Keep
-// Purchase conversion safe during that rollout: the original status is read
-// from the batch's transactional app, so a stale second save cannot approve it.
+// Keep draft conversion safe even if called directly: the original status is
+// read from the batch's transactional app, so a stale second save cannot approve it.
 onRecordUpdateRequest((e) => {
   const previous = e.app.findRecordById('purchase_bill_drafts', e.record.id)
   if (previous.get('status') !== 'pending_review') throw new BadRequestError('Draft already processed')

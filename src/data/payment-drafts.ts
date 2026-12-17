@@ -26,11 +26,8 @@ function escapeFilter(value: string) {
 
 function generateRecordId(): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
-  let id = ''
-  for (let i = 0; i < 15; i++) {
-    id += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
-  return id
+  const bytes = crypto.getRandomValues(new Uint8Array(15))
+  return Array.from(bytes, (byte) => chars[byte % chars.length]).join('')
 }
 
 /**
@@ -65,6 +62,19 @@ export async function loadPaymentDraftPage({ page, perPage, status, search, link
     totalPages: result.totalPages,
     totalItems: result.totalItems,
     drafts,
+  }
+}
+
+export async function loadAllPaymentDraftsForInbox({ status, search, linkedToPendingBills = [] }: {
+  status: PaymentDraftStatusFilter; search?: string; linkedToPendingBills?: readonly string[]
+}): Promise<PaymentDraftPage> {
+  const drafts: PaymentDraftView[] = []
+  for (let page = 1; ; page += 1) {
+    const res = await loadPaymentDraftPage({ page, perPage: 200, status, search, linkedToPendingBills })
+    drafts.push(...res.drafts)
+    if (page >= res.totalPages) {
+      return { page: 1, totalPages: 1, totalItems: res.totalItems, drafts }
+    }
   }
 }
 
@@ -178,10 +188,14 @@ export async function savePaymentFromDraft(input: {
 }
 
 /** Reject: dead-end like rejected bill drafts. No re-open path. */
-export async function rejectPaymentDraft(draftId: string) {
+export async function rejectPaymentDraft(draftId: string, reason = 'Rejected during review') {
+  const explanation = reason.trim()
+  if (!explanation || explanation.length > 1000) {
+    throw new Error('Enter a rejection reason (1–1000 characters).')
+  }
   const draft = await pb.collection('payment_drafts').getOne(draftId)
   if (String(draft.status) !== 'pending_review') {
     throw new Error('This draft was already processed. Fixes happen on the payment record, not here.')
   }
-  await pb.collection('payment_drafts').update(draftId, { status: 'rejected' })
+  await pb.collection('payment_drafts').update(draftId, { status: 'rejected', rejection_reason: explanation })
 }

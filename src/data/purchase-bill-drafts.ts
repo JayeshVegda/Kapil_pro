@@ -59,11 +59,13 @@ export async function loadLatestPendingPurchaseBillDrafts(): Promise<PurchaseBil
 }
 
 export async function rejectPurchaseBillDraft(id: string, reason: string): Promise<void> {
+  const explanation = reason.trim()
+  if (!explanation || explanation.length > 1000) throw new Error('Enter a rejection reason (1–1000 characters).')
   const current = await loadPurchaseBillDraft(id)
   if (current.status !== 'pending_review') throw new Error('This draft was already processed.')
   await pb.collection('purchase_bill_drafts').update(id, {
     status: 'rejected',
-    notes: reason.trim() ? [current.notes, `Rejected: ${reason.trim()}`].filter(Boolean).join('\n') : current.notes,
+    rejection_reason: explanation,
   })
 }
 

@@ -91,21 +91,21 @@ export function DashboardPage() {
     return salesData.allBills.filter(
       (b) => b.date >= currentRange.from && b.date <= currentRange.to,
     )
-  }, [salesData?.allBills, currentRange.from, currentRange.to])
+  }, [salesData, currentRange.from, currentRange.to])
 
   const salesPrevPeriodBills = useMemo(() => {
     if (!salesData?.allBills) return []
     return salesData.allBills.filter(
       (b) => b.date >= prevRange.from && b.date <= prevRange.to,
     )
-  }, [salesData?.allBills, prevRange.from, prevRange.to])
+  }, [salesData, prevRange.from, prevRange.to])
 
   const salesPeriodPayments = useMemo(() => {
     if (!salesData?.allPayments) return []
     return salesData.allPayments.filter(
       (p) => p.date >= currentRange.from && p.date <= currentRange.to,
     )
-  }, [salesData?.allPayments, currentRange.from, currentRange.to])
+  }, [salesData, currentRange.from, currentRange.to])
 
   const periodSales = useMemo(
     () => salesPeriodBills.reduce((sum, b) => sum + b.total, 0),
@@ -292,7 +292,7 @@ export function DashboardPage() {
 
   // G. Latest Purchase Bills (5 rows)
   const latestPurchaseBills = useMemo(() => {
-    return activePurchaseBills
+    return [...activePurchaseBills]
       .sort((a, b) => `${b.date}|${b.created}|${b.id}`.localeCompare(`${a.date}|${a.created}|${a.id}`))
       .slice(0, 5)
   }, [activePurchaseBills])
@@ -430,14 +430,14 @@ export function DashboardPage() {
               <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-slate-900">
                 {formatCompactInr(periodCollected)}
               </p>
-              <p className="truncate text-[10px] text-slate-400">This period</p>
+              <p className="truncate text-[11px] text-slate-400">This period</p>
             </div>
             <div className="min-w-0">
               <p className="truncate text-[11px] font-medium text-slate-500">Still to receive</p>
               <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-blue-700">
                 {formatCompactInr(salesData.kpis.outstanding)}
               </p>
-              <p className="truncate text-[10px] text-slate-400">
+              <p className="truncate text-[11px] text-slate-400">
                 Balance ({salesData.actionRequired.pendingParties} parties)
               </p>
             </div>
@@ -448,7 +448,7 @@ export function DashboardPage() {
                   ? formatCompactInr(periodSales / salesPeriodBills.length)
                   : '—'}
               </p>
-              <p className="truncate text-[10px] text-slate-400">
+              <p className="truncate text-[11px] text-slate-400">
                 {salesPeriodBills.length} {salesPeriodBills.length === 1 ? 'bill' : 'bills'}
               </p>
             </div>
@@ -508,14 +508,14 @@ export function DashboardPage() {
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-slate-900">
                   {formatCompactInr(periodPurchasePaidPaise / 100)}
                 </p>
-                <p className="truncate text-[10px] text-slate-400">This period</p>
+                <p className="truncate text-[11px] text-slate-400">This period</p>
               </div>
               <div className="min-w-0">
                 <p className="truncate text-[11px] font-medium text-slate-500">We owe</p>
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-slate-900">
                   {formatCompactInr(purchasePositions.totalPayablePaise / 100)}
                 </p>
-                <p className="truncate text-[10px] text-slate-400">
+                <p className="truncate text-[11px] text-slate-400">
                   K: {formatCompactInr(purchasePositions.kachaPayablePaise / 100)} · G: {formatCompactInr(purchasePositions.gstPayablePaise / 100)}
                 </p>
               </div>
@@ -524,7 +524,7 @@ export function DashboardPage() {
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-blue-700">
                   {formatCompactInr(purchasePositions.totalAdvancePaise / 100)}
                 </p>
-                <p className="truncate text-[10px] text-slate-400">
+                <p className="truncate text-[11px] text-slate-400">
                   {purchasePositions.totalAdvancePaise > 0 ? 'With suppliers' : 'Balance now'}
                 </p>
               </div>
@@ -580,21 +580,21 @@ export function DashboardPage() {
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-slate-900">
                   {formatCompactKg(periodCasting.kg)}
                 </p>
-                <p className="truncate text-[10px] text-slate-400">Total charged</p>
+                <p className="truncate text-[11px] text-slate-400">Total charged</p>
               </div>
               <div className="min-w-0">
                 <p className="truncate text-[11px] font-medium text-slate-500">Loaded cost</p>
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-blue-700">
                   {periodCasting.avgLoadedCostKg > 0 ? `₹${Math.round(periodCasting.avgLoadedCostKg)}` : '—'}
                 </p>
-                <p className="truncate text-[10px] text-slate-400">Per kg wire</p>
+                <p className="truncate text-[11px] text-slate-400">Per kg wire</p>
               </div>
               <div className="min-w-0">
                 <p className="truncate text-[11px] font-medium text-slate-500">Active heats</p>
                 <p className="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-slate-900">
                   {periodCasting.count} heats
                 </p>
-                <p className="truncate text-[10px] text-slate-400">
+                <p className="truncate text-[11px] text-slate-400">
                   {periodCasting.daysRunning} foundry days
                 </p>
               </div>

@@ -405,7 +405,7 @@ export function CompanyReportPage() {
         marginPerKg: gasNetMarginPerKg,
       },
     }
-  }, [salesQuery.data, range.from, range.to])
+  }, [salesQuery.data, range])
 
   // B. Purchase Engine
   const purchaseData = useMemo(() => {

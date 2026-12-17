@@ -29,8 +29,12 @@ export async function loadMusePurchaseAction(id: string) {
   return pb.collection(collection).getOne<MusePurchaseActionRecord>(id)
 }
 
-export async function rejectMusePurchaseAction(id: string) {
-  await pb.collection(collection).update(id, { status: 'rejected' })
+export async function rejectMusePurchaseAction(id: string, reason: string) {
+  const explanation = reason.trim()
+  if (!explanation || explanation.length > 1000) throw new Error('Enter a rejection reason (1–1000 characters).')
+  const draft = await loadMusePurchaseAction(id)
+  if (draft.status !== 'pending_review') throw new Error('This draft was already processed.')
+  await pb.collection(collection).update(id, { status: 'rejected', rejection_reason: explanation })
 }
 
 export async function approveMuseOpeningBalance(draftId: string, supplierName: string, values: OpeningBalanceValues) {

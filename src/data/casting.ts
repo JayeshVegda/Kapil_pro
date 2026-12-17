@@ -355,7 +355,7 @@ export async function saveCastingSession(payload: SaveCastingSessionPayload): Pr
         await pb.collection('casting_sessions').getList(1, 1, { filter: 'ready_cost_overrides != null', skipTotal: true, fields: 'id' })
       } catch (error) {
         if ((error as { status?: number })?.status !== 400) throw error
-        throw new Error('Apply the Windows database update before saving manual casting rates.')
+        throw new Error('Apply the Windows database update before saving manual casting rates.', { cause: error })
       }
     }
     if (payload.draftId) {

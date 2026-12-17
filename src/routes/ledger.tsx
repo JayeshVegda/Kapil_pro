@@ -513,7 +513,7 @@ function CustomerLedgerView() {
                     </button>
                     <button
                       type="button"
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
                       onClick={() => void exportPartyPackage()}
                       disabled={isExporting}
                     >

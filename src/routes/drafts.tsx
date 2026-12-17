@@ -3,15 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState, type RefObject } from 'react'
 import { History, X } from 'lucide-react'
 import { z } from 'zod'
-import { countPendingDrafts, loadDraftItemMasters, loadDraftPage, loadPendingSalesBillReceiptLinks } from '@/data/bill-drafts'
-import { countPendingPaymentDrafts, loadPaymentDraftPage, savePaymentFromDraft } from '@/data/payment-drafts'
+import { countPendingDrafts, loadAllDraftsForInbox, loadDraftItemMasters, loadPendingSalesBillReceiptLinks } from '@/data/bill-drafts'
+import { countPendingPaymentDrafts, loadAllPaymentDraftsForInbox } from '@/data/payment-drafts'
 import { countPendingPurchaseBillDrafts, loadPurchaseBillDraftLane, repairPurchaseBillDraft, type PurchaseBillDraftView } from '@/data/purchase-bill-drafts'
 import { countPendingPurchasePaymentDrafts, loadPurchasePaymentDraftLane, repairPurchasePaymentDraft, type PurchasePaymentDraftView } from '@/data/purchase-payment-drafts'
 import { countPendingCastingSessionDrafts, loadCastingSessionDraftLane, type CastingSessionDraftView } from '@/data/casting-session-drafts'
 import { loadCustomerAutoBalanceContext } from '@/data/customer-balance'
-import { loadPaymentCustomers } from '@/data/payments'
 import { buildDraftView, type DraftView } from '@/domain/drafts'
-import { composeReceiptNote, PAYMENT_MODES, type PaymentDraftView } from '@/domain/payment-drafts'
+import { type PaymentDraftView } from '@/domain/payment-drafts'
 import { draftAge, filterDraftInbox, groupOpeningDrafts, type InboxEntry, type InboxKind, type InboxModule, type InboxStatus } from '@/domain/draft-inbox'
 import { formatFullDate } from '@/lib/date'
 import { formatInrInteger } from '@/lib/inr-format'
@@ -120,12 +119,12 @@ function DraftsPage() {
   const previewRef = useRef<HTMLDivElement>(null)
   const items = useQuery({ queryKey: ['draft-page-items'], queryFn: loadDraftItemMasters, staleTime: 300_000 })
   const fetchStatus = showHistory ? 'all' : 'pending'
-  const salesBills = useQuery({ queryKey: ['bill-drafts-page', fetchStatus, ''], queryFn: () => loadDraftPage({ page: 1, perPage: 50, status: fetchStatus, search: '' }), refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
+  const salesBills = useQuery({ queryKey: ['bill-drafts-page', fetchStatus, ''], queryFn: () => loadAllDraftsForInbox({ status: fetchStatus, search: '' }), refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const receiptLinks = useQuery({ queryKey: ['pending-sales-bill-receipt-links'], queryFn: loadPendingSalesBillReceiptLinks, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
   const linkedToPendingBills = receiptLinks.data ?? []
   const salesPayments = useQuery({
     queryKey: ['payment-drafts-page', fetchStatus, '', linkedToPendingBills],
-    queryFn: () => loadPaymentDraftPage({ page: 1, perPage: 50, status: fetchStatus, search: '', linkedToPendingBills }),
+    queryFn: () => loadAllPaymentDraftsForInbox({ status: fetchStatus, search: '', linkedToPendingBills }),
     enabled: receiptLinks.isSuccess, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true,
   })
   const purchaseBills = useQuery({ queryKey: ['purchase-bill-drafts', showHistory], queryFn: () => loadPurchaseBillDraftLane(showHistory), enabled: purchaseEnabled, refetchInterval: pollWhileTabVisible(45_000), refetchOnWindowFocus: true })
@@ -337,7 +336,6 @@ function DraftsPage() {
       </DialogContent>
     </Dialog>}
     {selected?.source === 'sales-bill' && !(selected.view as DraftView).museNewCustomer && <DraftPreviewModal view={selected.view as DraftView} onClose={() => { setSelected(null); setPreviewStatus('') }} previewRef={previewRef} status={previewStatus} setStatus={setPreviewStatus} onEdit={() => { const view = selected.view as DraftView; setSelected(null); loadSalesBill(view) }} />}
-    {selected?.source === 'sales-payment' && <PaymentAcceptModal view={selected.view as PaymentDraftView} onClose={() => { setSelected(null); refresh() }} refreshAll={client.invalidateQueries} />}
     {purchaseEnabled && <PurchaseDraftLane selected={selected?.source === 'purchase-bill' ? selected.view as PurchaseBillDraftView : null} onClose={() => setSelected(null)} />}
     {purchaseEnabled && <PurchasePaymentDraftLane selected={selected?.source === 'purchase-payment' ? selected.view as PurchasePaymentDraftView : null} onClose={() => setSelected(null)} />}
     {castingEnabled && <CastingSessionDraftLane selected={selected?.source === 'casting-session' ? selected.view as CastingSessionDraftView : null} onClose={() => setSelected(null)} />}
@@ -477,178 +475,6 @@ function DraftPreviewModal({ view, onClose, previewRef, status, setStatus, onEdi
             <button type="button" onClick={() => void saveJpg()} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">JPG</button>
             <button type="button" onClick={() => void shareWhatsApp()} className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100">WhatsApp</button>
           </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-
-type AcceptModalProps = {
-  view: PaymentDraftView
-  onClose: () => void
-  refreshAll: (filter: { queryKey: readonly unknown[] }) => void
-}
-
-function PaymentAcceptModal({ view, onClose, refreshAll }: AcceptModalProps) {
-  const customersQuery = useQuery({
-    queryKey: ['payment-drafts-customers'],
-    queryFn: loadPaymentCustomers,
-    staleTime: 5 * 60_000,
-  })
-  const customers = customersQuery.data ?? []
-
-  const [customerId, setCustomerId] = useState(view.customerId)
-  const [date, setDate] = useState(view.date)
-  const [amount, setAmount] = useState(view.amount > 0 ? String(view.amount) : '')
-  const [mode, setMode] = useState<'Cash' | 'Bank'>(view.mode)
-  const [museNote, setMuseNote] = useState(view.note)
-
-  const amountDueQuery = useQuery({
-    queryKey: ['payment-drafts-amount-due', customerId, date],
-    queryFn: () => loadCustomerAutoBalanceContext(customerId, date),
-    enabled: Boolean(customerId),
-    staleTime: 30_000,
-  })
-  const balance = amountDueQuery.data
-  const amountDue = balance ? balance.previousBalanceAmount + balance.credits.reduce((sum, credit) => sum + credit.amount, 0) : null
-
-  const selectedCustomer = customers.find((customer) => customer.id === customerId)
-  const parsedAmount = Number(amount)
-  const canAccept = Boolean(
-    customerId && date && Number.isFinite(parsedAmount) && parsedAmount > 0,
-  )
-
-  const acceptMutation = useMutation({
-    mutationFn: () =>
-      savePaymentFromDraft({
-        draftId: view.id,
-        customerId,
-        customerName: selectedCustomer?.name ?? view.customerName,
-        date,
-        amount: parsedAmount,
-        mode,
-        note: composeReceiptNote(date, view.note, museNote),
-      }),
-    onSuccess: () => {
-      void refreshAll({ queryKey: ['payment-drafts-page'] })
-      void refreshAll({ queryKey: ['payment-drafts-pending-count'] })
-      onClose()
-    },
-  })
-
-  return (
-    <div className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-900/60 px-3 py-4 backdrop-blur-sm sm:px-4 sm:py-8">
-      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[460px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900">Accept Payment Draft</h3>
-            <p className="mt-0.5 text-xs text-slate-500">{view.customerName || 'Unmatched Party'} · ID {view.id.slice(0, 8)}</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close payment draft" className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"><X size={18} /></button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-3.5 overflow-auto p-5">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] italic text-slate-600">
-            <span className="font-bold not-italic text-slate-500">Dictated: </span>“{view.rawText || '—'}”
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-slate-500">Party</label>
-              {view.isPartyLinked ? (
-                <select
-                  value={customerId}
-                  onChange={(event) => setCustomerId(event.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 shadow-sm outline-none focus:border-slate-500"
-                >
-                  {customers.some((customer) => customer.id === customerId) ? null : <option value={view.customerId}>{view.customerName} (from dictation)</option>}
-                  {customers.map((customer) => (
-                    <option key={customer.id} value={customer.id}>{customer.name}</option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  value=""
-                  onChange={(event) => setCustomerId(event.target.value)}
-                  className="h-9 w-full rounded-lg border border-amber-300 bg-white px-2.5 text-xs text-slate-800 shadow-sm outline-none focus:border-slate-500"
-                >
-                  <option value="">Link a party to enable Accept</option>
-                  {customers.map((customer) => (
-                    <option key={customer.id} value={customer.id}>{customer.name}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-500">
-              Date
-              <input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 shadow-sm outline-none focus:border-slate-500" />
-            </label>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-500">
-              Amount (₹)
-              <input
-                inputMode="decimal"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value.replace(/[^0-9.]/g, ''))}
-                className={`h-9 rounded-lg border px-2.5 text-xs text-slate-800 shadow-sm outline-none focus:border-slate-500 ${parsedAmount > 0 ? 'border-slate-300 bg-white' : 'border-amber-300 bg-white'}`}
-              />
-            </label>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-slate-500">Mode</label>
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
-                {PAYMENT_MODES.map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    onClick={() => setMode(option)}
-                    className={`rounded-md px-4 py-1.5 text-xs font-semibold transition ${mode === option ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-500 sm:col-span-2">
-              Note (prefix added on accept)
-              <input
-                value={museNote}
-                onChange={(event) => setMuseNote(event.target.value)}
-                placeholder="Muse's note, editable"
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 shadow-sm outline-none focus:border-slate-500"
-              />
-              <span className="text-[11px] font-normal text-slate-400">Saved as “Receipt via Muse {date || 'unknown-date'}{museNote ? ` - ${museNote}` : ''}”. The dictated text stays on the draft untouched.</span>
-            </label>
-          </div>
-
-          {customerId && (
-            <div className="rounded-lg border border-slate-200 bg-blue-50/60 p-3 text-xs">
-              {amountDueQuery.isFetching ? (
-                <span className="text-blue-700">Loading amount due…</span>
-              ) : amountDueQuery.isError || amountDue === null ? (
-                <span className="text-amber-800">Could not load the party balance — verify manually before accepting.</span>
-              ) : (
-                <>
-                  <span className="font-semibold text-slate-500">Amount due (as of {date ? formatFullDate(date) : '—'}): </span>
-                  <span className="font-mono font-bold text-slate-900">₹{formatInrInteger(amountDue)}</span>
-                  <span className="ml-2 text-[11px] text-slate-500">{amountDue < 0 ? 'advance' : 'receivable'} · figure here wins over what Muse said</span>
-                </>
-              )}
-            </div>
-          )}
-
-          {acceptMutation.isError && <p className="text-xs font-semibold text-rose-700">{acceptMutation.error instanceof Error ? acceptMutation.error.message : String(acceptMutation.error)}</p>}
-        </div>
-
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-200 bg-white px-5 py-3">
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">Cancel</button>
-          <button
-            type="button"
-            onClick={() => acceptMutation.mutate()}
-            disabled={!canAccept || acceptMutation.isPending}
-            className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {acceptMutation.isPending ? 'Posting…' : `Accept · ${formatInrInteger(parsedAmount) || '₹0'}`}
-          </button>
         </div>
       </div>
     </div>

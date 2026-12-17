@@ -307,10 +307,10 @@ function CalendarPage() {
                     const gas = aggregates.dailyGasByDate.get(iso)
                     // Rates never blend across GST streams: show the dominant bucket of the day.
                     const dayBuckets = [gas?.gst, gas?.nonGst].filter((basis): basis is NonNullable<typeof basis> => !!basis && basis.kg > 0)
-                    const dominant = dayBuckets.sort((a, b) => b.kg - a.kg)[0] ?? null
+                      .sort((a, b) => b.kg - a.kg)
                     const hasActivity = sales > 0 || collections > 0 || soldBags > 0 || !!rate || (gas?.kg ?? 0) > 0 || purchaseAmount > 0 || purchasePaid > 0 || castingCount > 0
                     const dotState = dayDotState(sales, collections)
-                    const bucketLine = (label: string, basis: NonNullable<typeof dominant>) =>
+                    const bucketLine = (label: string, basis: (typeof dayBuckets)[number]) =>
                       `${label}: ${formatRate(basis.weightedSellingRate)} (incl. GST ${formatRate(basis.weightedSellingRateWithGst)}) · market ${formatRate(basis.weightedMarketRate)} · premium ${formatPremium(basis.premiumPerKg)}/kg`
                     const title = `${formatFullDate(iso)}\n${dayBuckets.map((basis) => bucketLine(dayBuckets.length > 1 ? (basis === gas?.gst ? 'GST' : 'non-GST') : 'Selling rate', basis)).join('\n')}\nCollections: ${formatInrInteger(collections)}\nSales: ${formatInrInteger(sales)}\nGas: ${formatWhole(gas?.kg ?? 0)} kg`
                     return (

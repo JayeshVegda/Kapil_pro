@@ -38,23 +38,28 @@ export function DonutSplit({
 
   const radius = 38
   const circumference = 2 * Math.PI * radius
-  let accumulatedPercent = 0
 
-  const renderedSlices = validSlices.map((slice, index) => {
-    const pct = slice.value / total
-    const strokeDasharray = `${pct * circumference} ${circumference}`
-    const strokeDashoffset = -accumulatedPercent * circumference
-    accumulatedPercent += pct
-    const color = slice.color ?? CHART_THEME.donut[index % CHART_THEME.donut.length]
-
-    return {
-      ...slice,
-      pct: pct * 100,
-      color,
-      strokeDasharray,
-      strokeDashoffset,
-    }
-  })
+  const { slices: renderedSlices } = validSlices.reduce<{
+    accumulated: number
+    slices: Array<DonutSlice & { pct: number; color: string; strokeDasharray: string; strokeDashoffset: number }>
+  }>(
+    (acc, slice, index) => {
+      const pct = slice.value / total
+      const strokeDasharray = `${pct * circumference} ${circumference}`
+      const strokeDashoffset = -acc.accumulated * circumference
+      const color = slice.color ?? CHART_THEME.donut[index % CHART_THEME.donut.length]
+      acc.slices.push({
+        ...slice,
+        pct: pct * 100,
+        color,
+        strokeDasharray,
+        strokeDashoffset,
+      })
+      acc.accumulated += pct
+      return acc
+    },
+    { accumulated: 0, slices: [] },
+  )
 
   const displayTotal = formatTotal ? formatTotal(total) : formatValue(total)
 
@@ -90,7 +95,7 @@ export function DonutSplit({
 
         {/* Center Total Readout */}
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             {centerLabel}
           </span>
           <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">

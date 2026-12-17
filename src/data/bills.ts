@@ -125,11 +125,8 @@ export async function loadSalesBillReceiptConflicts(customerId: string, payments
 
 function generateRecordId(): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
-  let id = ''
-  for (let i = 0; i < 15; i++) {
-    id += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
-  return id
+  const bytes = crypto.getRandomValues(new Uint8Array(15))
+  return Array.from(bytes, (byte) => chars[byte % chars.length]).join('')
 }
 
 export async function saveBillWithItems(input: SaveBillInput & { payments?: QuickPaymentInput[]; draftId?: string; newCustomer?: boolean }) {

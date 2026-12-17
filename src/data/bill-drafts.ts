@@ -111,6 +111,17 @@ export async function loadDraftPage({ page, perPage, status, search }: { page: n
   }
 }
 
+export async function loadAllDraftsForInbox({ status, search }: { status: DraftStatusFilter; search?: string }): Promise<DraftPage> {
+  const drafts: DraftPage['drafts'] = []
+  for (let page = 1; ; page += 1) {
+    const res = await loadDraftPage({ page, perPage: 200, status, search })
+    drafts.push(...res.drafts)
+    if (page >= res.totalPages) {
+      return { page: 1, totalPages: 1, totalItems: res.totalItems, drafts }
+    }
+  }
+}
+
 /** Pending count for the tab badge and the sidebar chip. */
 export async function countPendingDrafts(): Promise<number> {
   const res = await pb.collection('bill_drafts').getList(1, 1, {
