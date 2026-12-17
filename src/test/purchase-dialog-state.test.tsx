@@ -3,7 +3,7 @@ import { useState, type PropsWithChildren, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { invalidateAfterSupplierPurchaseWrite } from '@/app/query-invalidation'
-import { AddBardanModal, CancelBillModal, PaymentDetailsModal, RecordPaymentModal, SettleToNilModal } from '@/components/suppliers/bill-modals'
+import { AddBardanModal, AttachPaymentModal, CancelBillModal, PaymentDetailsModal, RecordPaymentModal, SettleToNilModal } from '@/components/suppliers/bill-modals'
 import { addPurchaseBardanEntry, cancelPurchaseBill, cancelSupplierPayment, createSupplierPayment, type PurchaseBillDetail } from '@/data/suppliers'
 import { buildPurchaseReadModel } from '@/domain/purchase-read-model'
 import { bardanFixture, billFixture, bundleFixture, lineFixture, paymentFixture, supplierFixture } from './purchase-fixtures'
@@ -85,8 +85,9 @@ const unavailable = [
 ]
 
 const dialogs = [
-  { name: 'bardan', subject: 'bill', label: 'Review Bardan', preview: 'Revised bill net', node: () => <AddBardanModal billId="bill1" onClose={onClose} /> },
+  { name: 'bardan', subject: 'bill', label: 'Save Bardan', preview: 'Revised bill net', node: () => <AddBardanModal billId="bill1" onClose={onClose} /> },
   { name: 'quick payment', subject: 'supplier', label: 'Save Payment', preview: 'Pinned to', node: () => <RecordPaymentModal supplierId="supplier1" pool="kacha" pins={[{ billId: 'bill1', inNo: 'IN-001', duePaise: 100_000 }]} onClose={onClose} /> },
+  { name: 'attach payment', subject: 'supplier', label: 'Save Attached Payment', preview: 'Locked to IN-001 only', node: () => <AttachPaymentModal billId="bill1" inNo="IN-001" supplierId="supplier1" pool="kacha" duePaise={100_000} onClose={onClose} /> },
   { name: 'settle-off', subject: 'supplier', label: 'Settle to NIL', preview: 'Remaining due on', node: () => <SettleToNilModal supplierId="supplier1" pool="kacha" billId="bill1" inNo="IN-001" duePaise={100_000} onClose={onClose} /> },
   { name: 'bill cancellation', subject: 'bill', label: 'Void Bill', preview: 'Soft cancellation', node: () => <CancelBillModal billId="bill1" inNo="IN-001" onClose={onClose} /> },
   { name: 'payment details', subject: 'payment', label: '', preview: 'Advance left', node: () => <PaymentDetailsModal paymentId="payment1" onClose={onClose} /> },
@@ -289,5 +290,66 @@ describe('bill cancellation net preview', () => {
     expect(text).not.toContain(`net ${omittedBardan}`)
     await mutation.mutationFn()
     expect(cancelPurchaseBill).toHaveBeenCalledExactlyOnceWith('bill1', 'Duplicate bill')
+  })
+})
+
+describe('AttachPaymentModal single-chitty lock', () => {
+  it('attaches partial or full payment strictly to the target chitty only', async () => {
+    const snapshot = model(bundleFixture({
+      bills: [billFixture({ id: 'bill1', inNo: 'IN-001', date: '2026-10-03' }), billFixture({ id: 'older', inNo: 'IN-000', date: '2026-10-01' })],
+      lines: [lineFixture({ billId: 'bill1', amountPaise: 60_000 }), lineFixture({ id: 'older-line', billId: 'older', amountPaise: 50_000 })],
+    }))
+    read({ data: snapshot.supplierContexts.get('supplier1'), isLoading: false, isError: false })
+    // state order in AttachPaymentModal: date, kind, mode, amountRupees, reference, payeeName, privateNote, photos, errorText
+    enteredState(['2026-10-05', 'payment', 'neft', 400, 'UTR-8899', '', 'Part pay on IN-001', [], ''])
+    const html = render(
+      <AttachPaymentModal
+        billId="bill1"
+        inNo="IN-001"
+        supplierId="supplier1"
+        supplierName="Shatish Bhai"
+        pool="kacha"
+        duePaise={60_000}
+        onClose={onClose}
+      />,
+    )
+    expect(html).toContain('Locked to IN-001 only')
+    expect(html).toContain('₹600.00')
+    expect(html).toContain('₹200.00')
+    expect(submitButton(html, 'Save Attached Payment')).not.toContain('disabled=""')
+    await mutation.mutationFn()
+    expect(createSupplierPayment).toHaveBeenCalledWith(expect.objectContaining({
+      supplierId: 'supplier1',
+      pool: 'kacha',
+      kind: 'payment',
+      mode: 'neft',
+      reference: 'UTR-8899',
+      privateNote: 'Part pay on IN-001',
+      amountPaise: 40_000,
+      allocations: [{ billId: 'bill1', amountPaise: 40_000 }],
+    }))
+  })
+
+  it('blocks saving when amount exceeds the target chitty remaining due', async () => {
+    const snapshot = model(bundleFixture({
+      bills: [billFixture({ id: 'bill1', inNo: 'IN-001', date: '2026-10-03' }), billFixture({ id: 'older', inNo: 'IN-000', date: '2026-10-01' })],
+      lines: [lineFixture({ billId: 'bill1', amountPaise: 60_000 }), lineFixture({ id: 'older-line', billId: 'older', amountPaise: 50_000 })],
+    }))
+    read({ data: snapshot.supplierContexts.get('supplier1'), isLoading: false, isError: false })
+    enteredState(['2026-10-05', 'payment', 'cash', 700, '', '', '', [], ''])
+    const html = render(
+      <AttachPaymentModal
+        billId="bill1"
+        inNo="IN-001"
+        supplierId="supplier1"
+        pool="kacha"
+        duePaise={60_000}
+        onClose={onClose}
+      />,
+    )
+    expect(html).toContain('Exceeds chitty due')
+    expect(submitButton(html, 'Save Attached Payment')).toContain('disabled=""')
+    await expect(mutation.mutationFn()).rejects.toThrow("Attached payment cannot exceed this chitty's remaining due")
+    expect(createSupplierPayment).not.toHaveBeenCalled()
   })
 })

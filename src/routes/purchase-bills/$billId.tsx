@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Coins,
+  CreditCard,
   Download,
   Edit3,
   Lock,
@@ -22,9 +23,9 @@ import { buttonClass } from '@/components/ui/form-control-classes'
 import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-bill-presentation'
 import {
   AddBardanModal,
+  AttachPaymentModal,
   ManageBardanModal,
   CancelBillModal,
-  RecordPaymentModal,
   SettleToNilModal,
 } from '@/components/suppliers/bill-modals'
 import { pb } from '@/data/pocketbase'
@@ -186,7 +187,7 @@ function PurchaseBillChittyPage() {
 
         {!bill.cancelled && (
           <>
-            <ActionButton icon={<Coins size={13} />} label="Record Payment" onClick={() => setModal('payment')} />
+            <ActionButton icon={<CreditCard size={13} />} label="Attach Payment" onClick={() => setModal('payment')} />
           </>
         )}
         <ActionButton icon={<Package size={13} />} label="Bardan" onClick={() => setModal('bardan')} />
@@ -278,11 +279,13 @@ function PurchaseBillChittyPage() {
       {bardanDraftId && bardanDraft.data && !bardanDraft.isError && <AddBardanModal key={bardanDraftId} billId={bill.id} draft={bardanDraft.data} onClose={closeBardanDraft} />}
       {bardanDraftId && bardanDraft.isError && <div role="alert" className="flex items-center gap-2 rounded border bg-white p-3 text-sm">{toUserMessage(bardanDraft.error)} <button type="button" className={buttonClass('secondary')} onClick={closeBardanDraft}>Dismiss</button></div>}
       {modal === 'payment' && (
-        <RecordPaymentModal
+        <AttachPaymentModal
+          billId={bill.id}
+          inNo={bill.inNo}
           supplierId={bill.supplierId}
           supplierName={bundle?.supplier.companyName}
           pool={bill.pool}
-          pins={[{ billId: bill.id, inNo: bill.inNo, duePaise }]}
+          duePaise={duePaise}
           onClose={() => setModal(null)}
         />
       )}

@@ -77,5 +77,8 @@ describe('PurchaseDialog', () => {
     expect(content.props.className).toContain('z-[80]')
     expect(html).toContain('bg-destructive')
     expect(html).toContain('Saving…')
+
+    const wide = dialog({ title: 'Attach Payment', width: 'max-w-4xl' })
+    expect(wide.content.props.className).toContain('sm:max-w-4xl')
   })
 })
