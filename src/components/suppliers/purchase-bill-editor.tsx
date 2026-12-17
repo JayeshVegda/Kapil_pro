@@ -47,10 +47,13 @@ import { isBrassBenchmarkItem } from '@/domain/purchase-market-benchmark'
 import {
   computeBillNet,
   extractUserNote,
+  findDuplicateSupplierBillNos,
   formatPrivateNoteWithBags,
   parseBagsAtReceiptKg,
+  reconcileBillAllocations,
   resolveTaxModeForPool,
   syncBardanWithLines,
+  validateBillAdjustments,
   type PurchaseAdjustmentType,
   type PurchaseTaxMode,
   type SupplierPool,
@@ -482,6 +485,8 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
   const paymentDate = paymentDateOverride ?? date
   const [inNoPreview, setInNoPreview] = useState<string>('')
   const [hasManualAllocationsWarning, setHasManualAllocationsWarning] = useState(false)
+  const [allowDuplicateInvoice, setAllowDuplicateInvoice] = useState(false)
+  const [confirmAllocationTrim, setConfirmAllocationTrim] = useState(false)
 
   const [lines, setLines] = useState<LineFormItem[]>([defaultLine()])
   const [adjustments, setAdjustments] = useState<AdjustmentFormItem[]>([])
@@ -1037,9 +1042,22 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
       }
 
       const fullNote = formatPrivateNoteWithBags(privateNote, !isNaN(memoBagsKg) && memoBagsKg > 0 ? memoBagsKg : null)
+      const activeAdjustments = parsedAdjustments
+        .filter((a) => a.amountPaise !== 0)
+        .map((a) => ({
+          type: a.type,
+          amountPaise: a.amountPaise,
+          note: a.note.trim(),
+        }))
+      validateBillAdjustments(activeAdjustments)
+      if (duplicateInvoices.length > 0 && !allowDuplicateInvoice) {
+        throw new Error(`Supplier invoice #${supplierBillNo.trim()} already exists on ${duplicateInvoices[0].inNo}. Tick the duplicate confirmation box to save anyway.`)
+      }
 
       if (editBillId) {
         const payload: PurchaseBillUpdateInput = {
+          expectedRevision: editBillQuery.data?.bill.revision,
+          confirmAllocationAdjustment: confirmAllocationTrim,
           supplierId,
           supplierBillNo: supplierBillNo.trim(),
           vehicleNo: vehicleNo.trim(),
@@ -1058,17 +1076,12 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
             amountPaise: l.amountPaise,
             receiptMemo: l.bardanStr.trim(),
           })),
-          adjustments: parsedAdjustments
-            .filter((a) => a.amountPaise !== 0)
-            .map((a) => ({
-              type: a.type,
-              amountPaise: a.amountPaise,
-              note: a.note.trim(),
-            })),
+          adjustments: activeAdjustments,
         }
         return await updatePurchaseBill(editBillId, payload)
       } else {
         const payload: PurchaseBillCreateInput = {
+          autoAssignInNo: true,
           supplierId,
           inNo: draftId ? '' : inNoPreview,
           draftId,
@@ -1089,13 +1102,7 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
             amountPaise: l.amountPaise,
             receiptMemo: l.bardanStr.trim(),
           })),
-          adjustments: parsedAdjustments
-            .filter((a) => a.amountPaise !== 0)
-            .map((a) => ({
-              type: a.type,
-              amountPaise: a.amountPaise,
-              note: a.note.trim(),
-            })),
+          adjustments: activeAdjustments,
           bardan: parsedDraftBardan ?? [],
         }
         return await createPurchaseBill(payload)
@@ -1128,6 +1135,23 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
   const validLines = parsedLines.filter((l) => l.itemName.trim() && l.weightG > 0 && l.rateMilli > 0)
   const hasIncompleteLine = parsedLines.some((l) => Boolean(l.itemName.trim() || l.weightKgStr.trim() || l.rateRupeesStr.trim() || l.bardanStr.trim()) && !(l.itemName.trim() && l.weightG > 0 && l.rateMilli > 0))
   const hasValidLines = validLines.length > 0 && !hasIncompleteLine && (!draftId || lines.every((line) => !line.itemName.trim() || Boolean(line.itemId)))
+  const invalidQualityCut = parsedAdjustments.some((a) => a.type === 'quality_cut' && a.amountPaise < 0)
+  const cutsExceedLines = billNet.linesTotalPaise > 0 && billNet.qualityCutPaise + billNet.bardanDeductPaise > billNet.linesTotalPaise
+  const duplicateInvoices = findDuplicateSupplierBillNos(
+    supplierBundleQuery.data?.bills ?? [],
+    supplierId,
+    supplierBillNo,
+    editBillId,
+  )
+  const reconciledAllocations =
+    editBillId && editBillQuery.data?.allocations.length
+      ? reconcileBillAllocations({
+          billNetPaise: billNet.netPaise,
+          cancelled: Boolean(editBillQuery.data.bill.cancelled),
+          poolChanged: pool !== editBillQuery.data.bill.pool,
+          allocations: editBillQuery.data.allocations,
+        })
+      : { updates: [], deletes: [], releasedPaise: 0 }
 
   let validationHint = ''
   if (!hasValidSupplier) {
@@ -1138,9 +1162,23 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
     validationHint = 'Select an item'
   } else if (!hasValidLines) {
     validationHint = 'Complete every entered item, weight and rate'
+  } else if (invalidQualityCut) {
+    validationHint = 'Quality Cut must be positive'
+  } else if (duplicateInvoices.length > 0 && !allowDuplicateInvoice) {
+    validationHint = 'Confirm duplicate supplier invoice number'
+  } else if (reconciledAllocations.releasedPaise > 0 && !confirmAllocationTrim) {
+    validationHint = 'Confirm releasing excess pinned payment allocations'
   }
 
-  const isFormValid = hasValidSupplier && hasValidDate && hasValidLines && (editBillId || parsedDraftBardan !== null) && (!draftId || (draftQuery.data?.status === 'pending_review' && draftQuery.data.parsed.kind === 'valid'))
+  const isFormValid =
+    hasValidSupplier &&
+    hasValidDate &&
+    hasValidLines &&
+    !invalidQualityCut &&
+    (duplicateInvoices.length === 0 || allowDuplicateInvoice) &&
+    (reconciledAllocations.releasedPaise === 0 || confirmAllocationTrim) &&
+    (editBillId || parsedDraftBardan !== null) &&
+    (!draftId || (draftQuery.data?.status === 'pending_review' && draftQuery.data.parsed.kind === 'valid'))
 
   // Save goes through a preview-confirmation dialog first.
   const requestSave = useCallback(() => {
@@ -1251,7 +1289,26 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
             {convertedBillQuery.data?.bill.inNo && <a className="mt-1 inline-block text-xs font-semibold text-blue-700 underline" href={`/purchase-bills/${encodeURIComponent(convertedBillQuery.data.bill.inNo)}`}>Open the saved bill</a>}
           </Panel>}
 
-          {hasManualAllocationsWarning && (
+          {reconciledAllocations.releasedPaise > 0 ? (
+            <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900" role="alert">
+              <div className="flex items-start gap-2">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  This change reduces/moves pinned payments on this bill by{' '}
+                  <strong className="font-mono">{formatPaiseInr(reconciledAllocations.releasedPaise)}</strong>. Excess allocations will be trimmed/unpinned to supplier advance / FIFO.
+                </span>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={confirmAllocationTrim}
+                  onChange={(e) => setConfirmAllocationTrim(e.target.checked)}
+                  className="h-4 w-4 rounded border-amber-400"
+                />
+                <span>Release excess pinned allocations and save changes</span>
+              </label>
+            </div>
+          ) : hasManualAllocationsWarning && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800" role="alert">
               <AlertCircle size={14} className="mt-0.5 shrink-0" />
               <span>
@@ -1350,9 +1407,29 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                       type="text"
                       placeholder="e.g. INV-1049"
                       value={supplierBillNo}
-                      onChange={(e) => setSupplierBillNo(e.target.value)}
+                      onChange={(e) => {
+                        setSupplierBillNo(e.target.value)
+                        setAllowDuplicateInvoice(false)
+                      }}
                       className="mt-1 h-9 w-full rounded-md border border-border bg-card px-3 text-xs text-foreground outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
                     />
+                    {duplicateInvoices.length > 0 && (
+                      <div className="mt-1.5 space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900">
+                        <p>
+                          Already recorded on{' '}
+                          <strong className="font-mono">{duplicateInvoices[0].inNo}</strong> ({formatFullDate(duplicateInvoices[0].date)} · {duplicateInvoices[0].pool.toUpperCase()}).
+                        </p>
+                        <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={allowDuplicateInvoice}
+                            onChange={(e) => setAllowDuplicateInvoice(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-amber-400"
+                          />
+                          <span>Save duplicate supplier invoice number anyway</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="bags-memo" className="text-[11px] font-semibold text-slate-600">Bag weight memo (kg)</label>
@@ -1815,6 +1892,16 @@ export function PurchaseBillEditor({ variant = 'page', initialSupplierId = '', e
                     </button>
                   </div>
                 ))}
+                {invalidQualityCut && (
+                  <p className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700" role="alert">
+                    Quality Cut must be entered as a positive amount (it is subtracted automatically).
+                  </p>
+                )}
+                {cutsExceedLines && !invalidQualityCut && (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                    Deductions exceed item value — taxable value is floored at ₹0.00.
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={addAdjustment}

@@ -266,7 +266,7 @@ export function SupplierLedgerDetail({
         created: entry.created,
         pool: entry.pool,
         kind: entry.kind,
-        caption: captionFor(entry.kind, entry.label ?? entry.kind, bill, payment, bundle),
+        caption: captionFor(entry.kind, entry.label ?? entry.kind, bill, payment, bundle, entry.memoPaise),
         debitPaise,
         creditPaise,
         balancePaise: entry.balancePaise,
@@ -880,6 +880,12 @@ export function SupplierLedgerDetail({
                                 <span className="font-mono font-semibold">-{formatPaiseInr(b.creditPaise)}</span>
                               </div>
                             ))}
+                            {billBardan.filter((b) => b.method === 'cash_back').map((b) => (
+                              <div key={b.id} className="flex justify-between text-slate-600">
+                                <span>↳ Cash back memo ({gramsToKgText(b.bardanG)} kg{b.note ? ` · ${b.note}` : ''})</span>
+                                <span className="font-mono">{formatPaiseInr(b.cashAmountPaise)} (memo)</span>
+                              </div>
+                            ))}
                             {billAdjustments.map((a) => (
                               <div key={a.id} className="flex justify-between text-muted-foreground">
                                 <span>↳ {a.type.replace(/_/g, ' ')}</span>
@@ -1064,6 +1070,7 @@ function captionFor(
   bill?: { inNo: string; supplierBillNo?: string },
   payment?: { kind: string; mode?: string; reference?: string },
   _bundle?: SupplierBundle,
+  memoPaise?: number,
 ): string {
   if (kind === 'bill') {
     const inPart = bill?.inNo ? `Bill ${bill.inNo}` : 'Bill'
@@ -1074,6 +1081,11 @@ function captionFor(
     const pKind = (payment?.kind ?? 'payment').replace(/_/g, ' ')
     const ref = payment?.reference ? ` · Ref ${payment.reference}` : ''
     return `${pKind.toUpperCase()}${ref}`
+  }
+  if (kind === 'cash_back') {
+    const amount = memoPaise && memoPaise > 0 ? ` · ${formatPaiseInr(memoPaise)}` : ''
+    const note = rawLabel && rawLabel !== 'cash_back' ? ` (${rawLabel})` : ''
+    return `Cash back memo${amount}${note}`
   }
   if (kind === 'opening') {
     return rawLabel

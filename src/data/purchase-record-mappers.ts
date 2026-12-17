@@ -68,6 +68,7 @@ export const mapBill = (row: PBRow): PurchaseBillView => ({
   photos: photoList(row.photos),
   cancelled: bool(row.cancelled),
   cancelReason: text(row.cancel_reason),
+  revision: num(row.revision),
   created: text(row.created),
 })
 
@@ -124,6 +125,7 @@ export const mapPayment = (row: PBRow): SupplierPaymentView => ({
   photos: photoList(row.photos),
   cancelled: bool(row.cancelled),
   cancelReason: text(row.cancel_reason),
+  revision: num(row.revision),
   created: text(row.created),
 })
 

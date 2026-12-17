@@ -1274,16 +1274,27 @@ export function CancelBillModal({ billId, inNo, onClose }: { billId: string; inN
   const queryClient = useQueryClient()
   const [reason, setReason] = useState('')
   const [errorText, setErrorText] = useState('')
+  const [confirmUnpin, setConfirmUnpin] = useState(false)
 
   const billQuery = useQuery(purchaseBillQueryOptions(billId))
   const billState = getPurchaseReadState(billQuery, billQuery.data?.bill.id === billId ? billQuery.data : null)
   const bill = billState.status === 'ready' ? billState.record : null
   const netPaise = bill ? computeBillNet(bill.lines, bill.adjustments, bill.bardan, bill.bill.taxMode, bill.bill.gstRateBp).netPaise : 0
+  const pinnedTotalPaise = bill ? bill.allocations.reduce((sum, a) => sum + a.amountPaise, 0) : 0
+  const needsUnpinConfirm = pinnedTotalPaise > 0
 
   const cancelMutation = useMutation({
     mutationFn: async () => {
       const currentBill = requirePurchaseRecord(billState, 'Bill')
       if (!reason.trim()) throw new Error('Cancellation reason is required.')
+      const hasPins = currentBill.allocations.length > 0
+      if (hasPins && !confirmUnpin) throw new Error('Confirm releasing pinned payment allocations before voiding.')
+      if (hasPins || currentBill.bill.revision !== undefined) {
+        return cancelPurchaseBill(currentBill.bill.id, reason.trim(), {
+          confirmAllocationAdjustment: hasPins ? confirmUnpin : undefined,
+          expectedRevision: currentBill.bill.revision,
+        })
+      }
       return cancelPurchaseBill(currentBill.bill.id, reason.trim())
     },
     onSuccess: async (saved) => {
@@ -1298,7 +1309,7 @@ export function CancelBillModal({ billId, inNo, onClose }: { billId: string; inN
       title={`Void Bill ${inNo || ''}`}
       onClose={onClose}
       onSubmit={() => cancelMutation.mutate()}
-      canSubmit={Boolean(bill) && reason.trim().length > 0}
+      canSubmit={Boolean(bill) && reason.trim().length > 0 && (!needsUnpinConfirm || confirmUnpin)}
       submitting={cancelMutation.isPending}
       submitLabel="Void Bill"
       tone="danger"
@@ -1315,6 +1326,19 @@ export function CancelBillModal({ billId, inNo, onClose }: { billId: string; inN
             Cancelling removes it from dues and the ledger money flow, and frees any payments pinned to it.
           </p>
         </div>
+      {needsUnpinConfirm && (
+        <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
+          <input
+            type="checkbox"
+            checked={confirmUnpin}
+            onChange={(e) => setConfirmUnpin(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-amber-400"
+          />
+          <span>
+            Release <strong className="font-mono">{formatPaiseInr(pinnedTotalPaise)}</strong> in pinned payment allocations back to supplier advance / FIFO.
+          </span>
+        </label>
+      )}
       <p className="text-xs text-slate-600">
         Soft cancellation: the bill stays struck-through in the ledger for the audit trail and loses all money effect.
       </p>

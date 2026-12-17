@@ -27,6 +27,8 @@ import {
 import {
   computeBillNet,
   syncBardanWithLines,
+  validateBillAdjustments,
+  reconcileBillAllocations,
 } from '@/domain/supplier-purchases'
 import {
   buildSupplierLedger,
@@ -92,6 +94,7 @@ export type PurchaseBillView = {
   photos: string[]
   cancelled: boolean
   cancelReason: string
+  revision?: number
   created: string
 }
 
@@ -149,6 +152,7 @@ export type SupplierPaymentView = {
   photos: string[]
   cancelled: boolean
   cancelReason: string
+  revision?: number
   created: string
 }
 
@@ -389,6 +393,7 @@ export async function deletePurchaseItem(itemId: string): Promise<void> {
 
 export type PurchaseBillCreateInput = {
   requestId?: string
+  autoAssignInNo?: boolean
   draftId?: string
   newSupplierDraft?: { name: string; actionDraftId: string }
   supplierId: string
@@ -446,6 +451,24 @@ async function assertMuseSupplierReady(dependency: unknown, supplierId: string) 
   if (!supplier.active) throw new Error('The linked supplier is inactive.')
 }
 
+function isUniqueFieldError(error: unknown, field: string): boolean {
+  if (!error || typeof error !== 'object') return false
+  const data = 'data' in error ? (error as { data?: unknown }).data : undefined
+  const check = (obj: unknown): boolean => {
+    if (!obj || typeof obj !== 'object') return false
+    const rec = obj as Record<string, unknown>
+    const fieldErr = rec[field]
+    if (fieldErr && typeof fieldErr === 'object' && (fieldErr as { code?: string }).code === 'validation_not_unique') return true
+    if (rec.data && typeof rec.data === 'object' && check(rec.data)) return true
+    if (rec.response && typeof rec.response === 'object' && check(rec.response)) return true
+    if (rec.requests && typeof rec.requests === 'object') {
+      return Object.values(rec.requests as Record<string, unknown>).some(check)
+    }
+    return false
+  }
+  return check(data)
+}
+
 export async function createPurchaseBill(input: PurchaseBillCreateInput): Promise<PurchaseBillView> {
   return runDataOperation('create-purchase-bill', async () => {
     if (input.draftId) {
@@ -458,6 +481,7 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
     }
     if (input.newSupplierDraft && input.draftId) throw new Error('Use only one purchase proposal at a time.')
     validatePurchaseLines(input.lines)
+    validateBillAdjustments(input.adjustments)
     const paymentDate = input.payment?.date ?? input.date
     if (input.payment) {
       requirePositiveInteger(input.payment.amountPaise, 'Payment amount')
@@ -465,155 +489,184 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
       const parts = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate) ? paymentDate.split('-').map(Number) : []
       if (parts.length !== 3 || !isValidCalendarDay(parts[0], parts[1], parts[2])) throw new Error('Enter a valid payment date.')
     }
-    let inNo = (input.inNo || '').trim()
-    if (!inNo) {
-      inNo = await getNextPurchaseInNo(input.date)
-    }
+    const autoAssign = Boolean(input.autoAssignInNo || !(input.inNo || '').trim())
+    const clientRequestId = (input.requestId || '').trim() || generateRecordId()
 
-    const saved = await executeConfirmedBatch({
-      confirmationCollection: 'purchase_bills', scope: input.supplierId,
-      label: `Purchase bill ${inNo}`, input, resultIndex: input.newSupplierDraft ? 1 : 0,
-      build: async (billId) => {
-        const lineIds = input.lines.map(() => generateRecordId())
-        const billPayload = {
-          id: billId,
-          supplier: input.supplierId,
-          in_no: inNo,
-          supplier_bill_no: input.supplierBillNo ?? '',
-          date: input.date,
-          pool: input.pool,
-          tax_mode: input.taxMode,
-          gst_rate_bp: input.gstRateBp ?? 0,
-          vehicle_no: input.vehicleNo ?? '',
-          private_note: formatPurchaseLineMemos(input.privateNote ?? '', Object.fromEntries(input.lines.map((line, index) => [lineIds[index], line.receiptMemo ?? '']))),
-          group_id: input.groupId ?? '',
-        }
-        const batch = pb.createBatch()
-        if (input.newSupplierDraft) {
-          const name = input.newSupplierDraft.name.trim()
-          const suppliers = await listSuppliers({ includeInactive: true })
-          if (suppliers.some((s) => matchPurchaseMaster(name, undefined, [{ id: s.id, name: s.companyName, aliases: s.aliases, active: true }]))) {
-            throw new Error('A supplier with this name or alias already exists. Reject the proposal and use the existing supplier.')
+    const executeCreateAttempt = async (inNo: string) => {
+      return executeConfirmedBatch({
+        confirmationCollection: 'purchase_bills', scope: input.supplierId,
+        label: `Purchase bill ${inNo}`, input: { ...input, inNo, requestId: clientRequestId },
+        resultIndex: input.newSupplierDraft ? 1 : 0,
+        build: async (billId) => {
+          const lineIds = input.lines.map(() => generateRecordId())
+          const billPayload = {
+            id: billId,
+            supplier: input.supplierId,
+            in_no: inNo,
+            supplier_bill_no: input.supplierBillNo ?? '',
+            date: input.date,
+            pool: input.pool,
+            tax_mode: input.taxMode,
+            gst_rate_bp: input.gstRateBp ?? 0,
+            vehicle_no: input.vehicleNo ?? '',
+            private_note: formatPurchaseLineMemos(input.privateNote ?? '', Object.fromEntries(input.lines.map((line, index) => [lineIds[index], line.receiptMemo ?? '']))),
+            group_id: input.groupId ?? '',
+            revision: 0,
+            client_request_id: clientRequestId,
           }
-          batch.collection('suppliers').create({ id: input.supplierId, company_name: name, active: true })
-        }
-        batch.collection('purchase_bills').create(billPayload)
-        if (input.newSupplierDraft) {
-          batch.collection('purchase_audit_log').create({
-            collection: 'suppliers', record_id: input.supplierId, action: 'create',
-            after_json: JSON.stringify({ company_name: input.newSupplierDraft.name }), actor: currentActor(),
-          })
-          batch.collection('muse_purchase_action_drafts').update(input.newSupplierDraft.actionDraftId, {
-            status: 'approved', converted_record: billId,
-          })
-        }
-        for (const [index, line] of input.lines.entries()) {
-          const lineId = lineIds[index]
-          batch.collection('purchase_bill_lines').create({
-            id: lineId,
-            bill: billId,
-            item: line.itemId ?? '',
-            item_name: line.itemName,
-            weight_g: line.weightG,
-            rate_milli: line.rateMilli,
-            amount_paise: line.amountPaise,
-          })
-        }
-        for (const adjustment of input.adjustments ?? []) {
-          batch.collection('purchase_bill_adjustments').create({
-            id: generateRecordId(),
-            bill: billId,
-            type: adjustment.type,
-            amount_paise: adjustment.amountPaise,
-            note: adjustment.note ?? '',
-          })
-        }
-        for (const entry of input.bardan ?? []) {
-          const bardanId = generateRecordId()
-          const paymentId = entry.method === 'advance' && (entry.creditPaise ?? 0) > 0 ? generateRecordId() : ''
-          const bardanPayload = {
-            id: bardanId,
-            bill: billId,
-            bardan_g: entry.bardanG,
-            rate_line: entry.rateLineIndex != null && entry.rateLineIndex >= 0 ? lineIds[entry.rateLineIndex] ?? '' : '',
-            rate_milli: entry.rateMilli,
-            method: entry.method,
-            credit_paise: entry.creditPaise ?? 0,
-            cash_amount_paise: entry.cashAmountPaise ?? 0,
-            date: entry.date ?? input.date,
-            note: writeSettledBagCount(entry.note ?? '', entry.bagCount),
-            bag_count: entry.bagCount ?? 0,
+          const batch = pb.createBatch()
+          if (input.newSupplierDraft) {
+            const name = input.newSupplierDraft.name.trim()
+            const suppliers = await listSuppliers({ includeInactive: true })
+            if (suppliers.some((s) => matchPurchaseMaster(name, undefined, [{ id: s.id, name: s.companyName, aliases: s.aliases, active: true }]))) {
+              throw new Error('A supplier with this name or alias already exists. Reject the proposal and use the existing supplier.')
+            }
+            batch.collection('suppliers').create({ id: input.supplierId, company_name: name, active: true })
           }
-          if (paymentId) {
+          batch.collection('purchase_bills').create(billPayload)
+          if (input.newSupplierDraft) {
+            batch.collection('purchase_audit_log').create({
+              collection: 'suppliers', record_id: input.supplierId, action: 'create',
+              after_json: JSON.stringify({ company_name: input.newSupplierDraft.name }), actor: currentActor(),
+            })
+            batch.collection('muse_purchase_action_drafts').update(input.newSupplierDraft.actionDraftId, {
+              status: 'approved', converted_record: billId,
+            })
+          }
+          for (const [index, line] of input.lines.entries()) {
+            const lineId = lineIds[index]
+            batch.collection('purchase_bill_lines').create({
+              id: lineId,
+              bill: billId,
+              item: line.itemId ?? '',
+              item_name: line.itemName,
+              weight_g: line.weightG,
+              rate_milli: line.rateMilli,
+              amount_paise: line.amountPaise,
+            })
+          }
+          for (const adjustment of input.adjustments ?? []) {
+            batch.collection('purchase_bill_adjustments').create({
+              id: generateRecordId(),
+              bill: billId,
+              type: adjustment.type,
+              amount_paise: adjustment.amountPaise,
+              note: adjustment.note ?? '',
+            })
+          }
+          for (const entry of input.bardan ?? []) {
+            const bardanId = generateRecordId()
+            const paymentId = entry.method === 'advance' && (entry.creditPaise ?? 0) > 0 ? generateRecordId() : ''
+            const bardanPayload = {
+              id: bardanId,
+              bill: billId,
+              bardan_g: entry.bardanG,
+              rate_line: entry.rateLineIndex != null && entry.rateLineIndex >= 0 ? lineIds[entry.rateLineIndex] ?? '' : '',
+              rate_milli: entry.rateMilli,
+              method: entry.method,
+              credit_paise: entry.creditPaise ?? 0,
+              cash_amount_paise: entry.cashAmountPaise ?? 0,
+              date: entry.date ?? input.date,
+              note: writeSettledBagCount(entry.note ?? '', entry.bagCount),
+              bag_count: entry.bagCount ?? 0,
+            }
+            if (paymentId) {
+              const paymentPayload = {
+                id: paymentId, supplier: input.supplierId, date: entry.date ?? input.date,
+                pool: input.pool, kind: 'bardan_advance', amount_paise: entry.creditPaise,
+                mode: 'other', reference: `Bardan Advance (Bill ${inNo})`,
+                payee_name: '', private_note: entry.note ?? '',
+              }
+              batch.collection('supplier_payments').create(paymentPayload)
+              batch.collection('purchase_audit_log').create({
+                collection: 'supplier_payments', record_id: paymentId, action: 'create',
+                after_json: JSON.stringify(paymentPayload), actor: currentActor(),
+              })
+            }
+            const linked = { ...bardanPayload, advance_payment: paymentId }
+            batch.collection('purchase_bardan').create(linked)
+            batch.collection('purchase_audit_log').create({
+              collection: 'purchase_bardan', record_id: bardanId, action: 'create',
+              after_json: JSON.stringify(linked), actor: currentActor(),
+            })
+          }
+          if (input.payment) {
+            const paymentId = generateRecordId()
             const paymentPayload = {
-              id: paymentId, supplier: input.supplierId, date: entry.date ?? input.date,
-              pool: input.pool, kind: 'bardan_advance', amount_paise: entry.creditPaise,
-              mode: 'other', reference: `Bardan Advance (Bill ${inNo})`,
-              payee_name: '', private_note: entry.note ?? '',
+              id: paymentId, supplier: input.supplierId, date: paymentDate, pool: input.pool,
+              kind: 'payment', amount_paise: input.payment.amountPaise,
+              mode: input.payment.mode, reference: input.payment.reference ?? '',
+              payee_name: '', private_note: input.payment.note?.trim() || `Paid with purchase bill ${inNo}`,
             }
             batch.collection('supplier_payments').create(paymentPayload)
+            const billNetPaise = computeBillNet(input.lines, input.adjustments ?? [], (input.bardan ?? []).map((entry) => ({ ...entry, creditPaise: entry.creditPaise ?? 0 })), input.taxMode, input.gstRateBp ?? 0).netPaise
+            const pinnedPaise = Math.min(input.payment.amountPaise, Math.max(0, billNetPaise))
+            if (pinnedPaise > 0) {
+              const allocationId = generateRecordId()
+              batch.collection('supplier_payment_allocations').create({
+                id: allocationId, payment: paymentId, bill: billId, amount_paise: pinnedPaise,
+              })
+              batch.collection('purchase_audit_log').create({
+                collection: 'supplier_payment_allocations', record_id: allocationId, action: 'create',
+                after_json: JSON.stringify({ payment: paymentId, bill: billId, amount_paise: pinnedPaise }), actor: currentActor(),
+              })
+            }
             batch.collection('purchase_audit_log').create({
               collection: 'supplier_payments', record_id: paymentId, action: 'create',
               after_json: JSON.stringify(paymentPayload), actor: currentActor(),
             })
           }
-          const linked = { ...bardanPayload, advance_payment: paymentId }
-          batch.collection('purchase_bardan').create(linked)
           batch.collection('purchase_audit_log').create({
-            collection: 'purchase_bardan', record_id: bardanId, action: 'create',
-            after_json: JSON.stringify(linked), actor: currentActor(),
+            collection: 'purchase_bills',
+            record_id: billId,
+            action: 'create',
+            after_json: JSON.stringify(billPayload),
+            actor: currentActor(),
           })
-        }
-        if (input.payment) {
-          const paymentId = generateRecordId()
-          const paymentPayload = {
-            id: paymentId, supplier: input.supplierId, date: paymentDate, pool: input.pool,
-            kind: 'payment', amount_paise: input.payment.amountPaise,
-            mode: input.payment.mode, reference: input.payment.reference ?? '',
-            payee_name: '', private_note: input.payment.note?.trim() || `Paid with purchase bill ${inNo}`,
-          }
-          batch.collection('supplier_payments').create(paymentPayload)
-          const billNetPaise = computeBillNet(input.lines, input.adjustments ?? [], (input.bardan ?? []).map((entry) => ({ ...entry, creditPaise: entry.creditPaise ?? 0 })), input.taxMode, input.gstRateBp ?? 0).netPaise
-          const pinnedPaise = Math.min(input.payment.amountPaise, Math.max(0, billNetPaise))
-          if (pinnedPaise > 0) {
-            const allocationId = generateRecordId()
-            batch.collection('supplier_payment_allocations').create({
-              id: allocationId, payment: paymentId, bill: billId, amount_paise: pinnedPaise,
-            })
-            batch.collection('purchase_audit_log').create({
-              collection: 'supplier_payment_allocations', record_id: allocationId, action: 'create',
-              after_json: JSON.stringify({ payment: paymentId, bill: billId, amount_paise: pinnedPaise }), actor: currentActor(),
+          if (input.draftId) {
+            batch.collection('purchase_bill_drafts').update(input.draftId, {
+              status: 'approved', converted_bill: billId,
             })
           }
-          batch.collection('purchase_audit_log').create({
-            collection: 'supplier_payments', record_id: paymentId, action: 'create',
-            after_json: JSON.stringify(paymentPayload), actor: currentActor(),
-          })
-        }
-        batch.collection('purchase_audit_log').create({
-          collection: 'purchase_bills',
-          record_id: billId,
-          action: 'create',
-          after_json: JSON.stringify(billPayload),
-          actor: currentActor(),
-        })
+          return { batch, record: billPayload }
+        },
+      })
+    }
+
+    let inNo = (input.inNo || '').trim()
+    if (!inNo) inNo = await getNextPurchaseInNo(input.date)
+
+    let saved: PBRow | undefined
+    const maxAttempts = autoAssign ? 3 : 1
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        saved = await executeCreateAttempt(inNo)
+        break
+      } catch (error: unknown) {
         if (input.draftId) {
-          batch.collection('purchase_bill_drafts').update(input.draftId, {
-            status: 'approved', converted_bill: billId,
-          })
+          const draft = await pb.collection('purchase_bill_drafts').getOne(input.draftId).catch(() => null)
+          if (draft?.status === 'approved' && draft.converted_bill) {
+            throw new AppError({ code: 'CONFLICT', message: 'Draft already converted.', details: { billId: String(draft.converted_bill) }, cause: error })
+          }
+          if (draft?.status === 'rejected') throw new AppError({ code: 'CONFLICT', message: 'This draft was rejected.', cause: error })
         }
-        return { batch, record: billPayload }
-      },
-    }).catch(async (error: unknown) => {
-      if (input.draftId) {
-        const draft = await pb.collection('purchase_bill_drafts').getOne(input.draftId).catch(() => null)
-        if (draft?.status === 'approved' && draft.converted_bill) {
-          throw new AppError({ code: 'CONFLICT', message: 'Draft already converted.', details: { billId: String(draft.converted_bill) }, cause: error })
+        if (isUniqueFieldError(error, 'client_request_id')) {
+          const existing = await pb.collection('purchase_bills').getFirstListItem<PBRow>(
+            pb.filter('client_request_id = {:cid}', { cid: clientRequestId }),
+          ).catch(() => null)
+          if (existing) {
+            saved = existing
+            break
+          }
         }
-        if (draft?.status === 'rejected') throw new AppError({ code: 'CONFLICT', message: 'This draft was rejected.', cause: error })
+        if (autoAssign && attempt + 1 < maxAttempts && isUniqueFieldError(error, 'in_no')) {
+          inNo = await getNextPurchaseInNo(input.date)
+          continue
+        }
+        throw error
       }
-      throw error
-    })
+    }
+    if (!saved) throw new Error('Unable to save purchase bill.')
     const billId = saved.id
     if (input.photos && input.photos.length > 0) {
       try {
@@ -631,6 +684,8 @@ export async function createPurchaseBill(input: PurchaseBillCreateInput): Promis
 }
 
 export type PurchaseBillUpdateInput = {
+  expectedRevision?: number
+  confirmAllocationAdjustment?: boolean
   supplierId: string
   supplierBillNo?: string
   date: string
@@ -647,7 +702,14 @@ export type PurchaseBillUpdateInput = {
 export async function updatePurchaseBill(billId: string, input: PurchaseBillUpdateInput): Promise<PurchaseBillView> {
   return runDataOperation('update-purchase-bill', async () => {
     validatePurchaseLines(input.lines)
+    validateBillAdjustments(input.adjustments)
     const beforeBill = (await pb.collection('purchase_bills').getOne(billId)) as PBRow
+    if (input.expectedRevision !== undefined && num(beforeBill.revision) !== input.expectedRevision) {
+      throw new AppError({
+        code: 'CONFLICT',
+        message: 'This purchase bill was modified by another session. Reload the bill before saving.',
+      })
+    }
     const oldLines = await pb.collection('purchase_bill_lines').getFullList({ filter: `bill = "${billId}"` })
     const oldAdjustments = await pb.collection('purchase_bill_adjustments').getFullList({ filter: `bill = "${billId}"` })
     const savedBardan = await fetchAll('purchase_bardan', mapBardan, { filter: `bill = "${billId}"` })
@@ -656,6 +718,7 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       throw new Error('Void the existing Bardan advance before changing the supplier or pool.')
     }
 
+    const nextRevision = num(beforeBill.revision) + 1
     const billPayload = {
       supplier: input.supplierId,
       supplier_bill_no: input.supplierBillNo ?? '',
@@ -665,6 +728,7 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       gst_rate_bp: input.gstRateBp ?? 0,
       vehicle_no: input.vehicleNo ?? text(beforeBill.vehicle_no),
       private_note: input.privateNote ?? text(beforeBill.private_note),
+      revision: nextRevision,
     }
 
     // Keep existing line ids wherever the edit still carries them: bardan
@@ -678,8 +742,14 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       if (keepId) claimedLineIds.add(keepId)
       return { line, keepId, recordId: keepId || generateRecordId() }
     })
+    // Also resolve legacy unlinked single-line advance entries safely so rate edits sync their advance payment.
+    const bardanForSync = activeBardan.map((entry) =>
+      !entry.rateLineId && entry.method === 'advance' && lineOps.length === 1 && lineOps[0].keepId
+        ? { ...entry, rateLineId: lineOps[0].keepId }
+        : entry,
+    )
     const syncedBardan = syncBardanWithLines(
-      activeBardan,
+      bardanForSync,
       lineOps.filter(({ keepId }) => Boolean(keepId)).map(({ line, keepId }) => ({ id: keepId, rateMilli: line.rateMilli })),
     )
     const changedBardan = syncedBardan.flatMap((after, index) => {
@@ -722,6 +792,33 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
         advancePayments.set(before.id, payment)
       }
     }
+
+    const oldAllocRows = (await pb.collection('supplier_payment_allocations').getFullList({ filter: `bill = "${billId}"`, sort: 'created,id' })) as PBRow[]
+    const newBillNetPaise = computeBillNet(
+      input.lines,
+      input.adjustments ?? [],
+      syncedBardan,
+      input.taxMode,
+      input.gstRateBp ?? 0,
+    ).netPaise
+    const reconciled = reconcileBillAllocations({
+      billNetPaise: newBillNetPaise,
+      cancelled: bool(beforeBill.cancelled),
+      poolChanged: input.pool !== text(beforeBill.pool),
+      allocations: oldAllocRows.map((row) => ({
+        id: row.id,
+        paymentId: text(row.payment),
+        amountPaise: num(row.amount_paise),
+      })),
+    })
+    if (reconciled.releasedPaise > 0 && !input.confirmAllocationAdjustment) {
+      throw new AppError({
+        code: 'CONFLICT',
+        message: 'This edit reduces the bill net below its pinned payment allocations. Confirm releasing the excess to supplier advance before saving.',
+        details: { requiresAllocationConfirm: true, releasedPaise: reconciled.releasedPaise },
+      })
+    }
+
     billPayload.private_note = formatPurchaseLineMemos(billPayload.private_note, Object.fromEntries(lineOps.map(({ line, keepId, recordId }) => [recordId, line.receiptMemo ?? (keepId ? oldMemos[keepId] ?? '' : '')])))
 
     const saved = await executeConfirmedBatch({
@@ -734,6 +831,31 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       },
       build: async (auditId) => {
     const batch = pb.createBatch()
+    let billOpIndex = 0
+    for (const upd of reconciled.updates) {
+      batch.collection('supplier_payment_allocations').update(upd.id, { amount_paise: upd.nextAmountPaise })
+      batch.collection('purchase_audit_log').create({
+        collection: 'supplier_payment_allocations',
+        record_id: upd.id,
+        action: 'update',
+        before_json: JSON.stringify({ bill: billId, payment: upd.paymentId, amount_paise: upd.beforeAmountPaise }),
+        after_json: JSON.stringify({ bill: billId, payment: upd.paymentId, amount_paise: upd.nextAmountPaise }),
+        actor: currentActor(),
+      })
+      billOpIndex += 2
+    }
+    for (const del of reconciled.deletes) {
+      batch.collection('supplier_payment_allocations').delete(del.id)
+      batch.collection('purchase_audit_log').create({
+        collection: 'supplier_payment_allocations',
+        record_id: del.id,
+        action: 'delete',
+        before_json: JSON.stringify({ bill: billId, payment: del.paymentId, amount_paise: del.beforeAmountPaise }),
+        after_json: '',
+        actor: currentActor(),
+      })
+      billOpIndex += 2
+    }
     batch.collection('purchase_bills').update(billId, billPayload)
 
     for (const { line, keepId, recordId } of lineOps) {
@@ -775,7 +897,7 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
     for (const { before, after } of changedBardan) {
       const payment = advancePayments.get(before.id)
       if (payment) {
-        const paymentPatch = { amount_paise: after.creditPaise }
+        const paymentPatch = { amount_paise: after.creditPaise, revision: num(payment.revision) + 1 }
         batch.collection('supplier_payments').update(payment.id, paymentPatch)
         batch.collection('purchase_audit_log').create({
           collection: 'supplier_payments',
@@ -787,6 +909,7 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
         })
       }
       const bardanPatch = {
+        ...(after.rateLineId !== before.rateLineId ? { rate_line: after.rateLineId } : {}),
         rate_milli: after.rateMilli,
         credit_paise: after.creditPaise,
         revision: (before.revision ?? 0) + 1,
@@ -812,7 +935,7 @@ export async function updatePurchaseBill(billId: string, input: PurchaseBillUpda
       actor: currentActor(),
     })
 
-    return { batch, record: { ...beforeBill, ...billPayload, id: billId } }
+    return { batch, record: { ...beforeBill, ...billPayload, id: billId }, resultIndex: billOpIndex }
       },
     })
     if (input.photos && input.photos.length > 0) {
@@ -990,12 +1113,26 @@ export function voidPurchaseBardanEntry(billId: string, entryId: string, reason:
   return runDataOperation('void-purchase-bardan-entry', () => saveBardan({ billId }, { entryId, reason, expectedRevision }))
 }
 
-async function voidPurchaseRecord(collection: 'purchase_bills' | 'supplier_payments', id: string, reason: string): Promise<PBRow> {
+async function voidPurchaseRecord(
+  collection: 'purchase_bills' | 'supplier_payments',
+  id: string,
+  reason: string,
+  options?: {
+    expectedRevision?: number
+    preBatch?: (batch: ReturnType<typeof pb.createBatch>) => number
+  },
+): Promise<PBRow> {
   const cancelReason = reason.trim()
   if (!cancelReason) throw new Error('Void reason is required.')
   const before = await pb.collection(collection).getOne<PBRow>(id)
   if (bool(before.cancelled)) throw new Error('This record is already voided.')
-  const patch = { cancelled: true, cancel_reason: cancelReason }
+  if (options?.expectedRevision !== undefined && num(before.revision) !== options.expectedRevision) {
+    throw new AppError({
+      code: 'CONFLICT',
+      message: 'This record changed in another session. Reload before voiding.',
+    })
+  }
+  const patch = { cancelled: true, cancel_reason: cancelReason, revision: num(before.revision) + 1 }
   return executeConfirmedBatch({
     confirmationCollection: 'purchase_audit_log',
     scope: `void:${collection}:${id}`,
@@ -1004,30 +1141,98 @@ async function voidPurchaseRecord(collection: 'purchase_bills' | 'supplier_payme
     recover: (audit) => ({ ...before, ...patch, updated: audit.created }),
     build: async (auditId) => {
       const batch = pb.createBatch()
+      const preOps = options?.preBatch ? options.preBatch(batch) : 0
       batch.collection(collection).update(id, patch)
       batch.collection('purchase_audit_log').create({
         id: auditId, collection, record_id: id, action: 'cancel',
         before_json: JSON.stringify(before), after_json: JSON.stringify(patch), actor: currentActor(),
       })
-      return { batch, record: { ...before, ...patch } }
+      return { batch, record: { ...before, ...patch }, resultIndex: preOps }
     },
   })
 }
 
-export async function cancelPurchaseBill(billId: string, reason: string): Promise<PurchaseBillView> {
+export async function cancelPurchaseBill(
+  billId: string,
+  reason: string,
+  options?: { confirmAllocationAdjustment?: boolean; expectedRevision?: number },
+): Promise<PurchaseBillView> {
   return runDataOperation('cancel-purchase-bill', async () => {
     const detail = await loadPurchaseBill(billId)
     if (detail.bardan.some((entry) => entry.method === 'advance')) throw new Error('Void the Bardan advance on this bill before voiding the bill.')
-    return mapBill(await voidPurchaseRecord('purchase_bills', billId, reason))
+    const allocations = detail.allocations
+    if (allocations.length > 0 && !options?.confirmAllocationAdjustment) {
+      const releasedPaise = allocations.reduce((sum, a) => sum + a.amountPaise, 0)
+      throw new AppError({
+        code: 'CONFLICT',
+        message: 'This bill has pinned payment allocations. Confirm releasing them to supplier advance before voiding.',
+        details: { requiresAllocationConfirm: true, releasedPaise },
+      })
+    }
+    return mapBill(
+      await voidPurchaseRecord('purchase_bills', billId, reason, {
+        expectedRevision: options?.expectedRevision,
+        preBatch: (batch) => {
+          for (const alloc of allocations) {
+            batch.collection('supplier_payment_allocations').delete(alloc.id)
+            batch.collection('purchase_audit_log').create({
+              collection: 'supplier_payment_allocations',
+              record_id: alloc.id,
+              action: 'delete',
+              before_json: JSON.stringify({ bill: billId, payment: alloc.paymentId, amount_paise: alloc.amountPaise }),
+              after_json: '',
+              actor: currentActor(),
+            })
+          }
+          return allocations.length * 2
+        },
+      }),
+    )
   })
 }
 
-export async function uncancelPurchaseBill(billId: string): Promise<PurchaseBillView> {
+export async function uncancelPurchaseBill(billId: string, expectedRevision?: number): Promise<PurchaseBillView> {
   return runDataOperation('uncancel-purchase-bill', async () => {
-    const before = (await pb.collection('purchase_bills').getOne(billId)) as PBRow
-    const row = (await pb.collection('purchase_bills').update(billId, { cancelled: false, cancel_reason: '' })) as PBRow
-    await writeAuditRow({ collection: 'purchase_bills', recordId: billId, action: 'uncancel', before, after: { cancelled: false } })
-    return mapBill(row)
+    const detail = await loadPurchaseBill(billId)
+    const before = await pb.collection('purchase_bills').getOne<PBRow>(billId)
+    if (!bool(before.cancelled)) throw new Error('This bill is not cancelled.')
+    if (expectedRevision !== undefined && num(before.revision) !== expectedRevision) {
+      throw new AppError({ code: 'CONFLICT', message: 'This bill changed in another session. Reload before restoring.' })
+    }
+    const supplier = await getSupplier(detail.bill.supplierId)
+    if (!supplier.active) throw new Error('Reactivate this supplier before restoring its cancelled bill.')
+    if (detail.lines.length === 0) throw new Error('Cannot restore a purchase bill with no item lines.')
+    for (const entry of detail.bardan) {
+      if (entry.method === 'advance') {
+        const pay = await linkedBardanAdvance(detail, entry).catch(() => null)
+        if (!pay || bool(pay.cancelled) || num(pay.amount_paise) !== entry.creditPaise) {
+          throw new Error('Restore or fix the linked Bardan advance credit before restoring this bill.')
+        }
+      }
+    }
+    const patch = { cancelled: false, cancel_reason: '', revision: num(before.revision) + 1 }
+    const saved = await executeConfirmedBatch({
+      confirmationCollection: 'purchase_audit_log',
+      scope: `uncancel:purchase_bills:${billId}`,
+      label: `Restore purchase bill ${detail.bill.inNo}`,
+      input: { billId, revision: patch.revision },
+      recover: (audit) => ({ ...before, ...patch, updated: audit.created }),
+      build: async (auditId) => {
+        const batch = pb.createBatch()
+        batch.collection('purchase_bills').update(billId, patch)
+        batch.collection('purchase_audit_log').create({
+          id: auditId,
+          collection: 'purchase_bills',
+          record_id: billId,
+          action: 'uncancel',
+          before_json: JSON.stringify(before),
+          after_json: JSON.stringify(patch),
+          actor: currentActor(),
+        })
+        return { batch, record: { ...before, ...patch } }
+      },
+    })
+    return mapBill(saved)
   })
 }
 
@@ -1072,9 +1277,10 @@ export async function createSupplierPayment(input: SupplierPaymentCreateInput): 
     if (pinnedTotal > input.amountPaise) throw new Error('Allocations exceed the payment amount.')
     validateSupplierPaymentMode(input.mode || 'cash', input.reference)
     if (input.kind === 'refund_received' && pinnedTotal > 0) throw new Error('Refunds cannot be pinned to purchase bills.')
+    const clientRequestId = (input.requestId || '').trim() || generateRecordId()
     const saved = await executeConfirmedBatch({
       confirmationCollection: 'supplier_payments', scope: input.supplierId,
-      label: 'Supplier payment', input,
+      label: 'Supplier payment', input: { ...input, requestId: clientRequestId },
       build: (paymentId) => {
     const payload = {
       id: paymentId,
@@ -1087,6 +1293,8 @@ export async function createSupplierPayment(input: SupplierPaymentCreateInput): 
       reference: input.reference ?? '',
       payee_name: input.payeeName ?? '',
       private_note: input.privateNote ?? '',
+      revision: 0,
+      client_request_id: clientRequestId,
     }
     const batch = pb.createBatch()
     batch.collection('supplier_payments').create(payload)
@@ -1127,6 +1335,12 @@ export async function createSupplierPayment(input: SupplierPaymentCreateInput): 
           throw new AppError({ code: 'CONFLICT', message: 'Draft already converted.', details: { paymentId: String(draft.converted_payment) }, cause: error })
         }
         if (draft?.status === 'rejected') throw new AppError({ code: 'CONFLICT', message: 'This draft was rejected.', cause: error })
+      }
+      if (isUniqueFieldError(error, 'client_request_id')) {
+        const existing = await pb.collection('supplier_payments').getFirstListItem<PBRow>(
+          pb.filter('client_request_id = {:cid}', { cid: clientRequestId }),
+        ).catch(() => null)
+        if (existing) return existing
       }
       throw error
     })
@@ -1201,9 +1415,27 @@ export async function cancelSupplierPayment(paymentId: string, reason: string): 
 
 export async function createPurchasePaymentAllocation(paymentId: string, billId: string, amountPaise: number): Promise<SupplierAllocationView> {
   return runDataOperation('create-payment-allocation', async () => {
-    const row = (await pb.collection('supplier_payment_allocations').create({ payment: paymentId, bill: billId, amount_paise: amountPaise })) as PBRow
-    await writeAuditRow({ collection: 'supplier_payment_allocations', recordId: row.id, action: 'create', after: { paymentId, billId, amountPaise } })
-    return mapAllocation(row)
+    requirePositiveInteger(amountPaise, 'Allocation amount')
+    const saved = await executeConfirmedBatch({
+      confirmationCollection: 'supplier_payment_allocations',
+      scope: `alloc:${paymentId}:${billId}`,
+      label: 'Payment allocation',
+      input: { paymentId, billId, amountPaise },
+      build: (allocId) => {
+        const payload = { id: allocId, payment: paymentId, bill: billId, amount_paise: amountPaise }
+        const batch = pb.createBatch()
+        batch.collection('supplier_payment_allocations').create(payload)
+        batch.collection('purchase_audit_log').create({
+          collection: 'supplier_payment_allocations',
+          record_id: allocId,
+          action: 'create',
+          after_json: JSON.stringify(payload),
+          actor: currentActor(),
+        })
+        return { batch, record: payload }
+      },
+    })
+    return mapAllocation(saved)
   })
 }
 
@@ -1282,7 +1514,10 @@ export type EnrichedPurchaseBill = {
   photos: string[]
   cancelled: boolean
   cancelReason: string
+  revision?: number
   totalWeightG: number
+  deductedBardanG?: number
+  netWeightG?: number
   totalKg: number
   netPaise: number
   paidPaise: number

@@ -33,3 +33,21 @@ onRecordUpdateRequest((e) => {
   }
   e.next()
 }, 'purchase_bills')
+
+const syncLotOnBardanChange = (e) => {
+  const lineId = e.record.getString('rate_line')
+  if (lineId) {
+    try {
+      const line = e.app.findRecordById('purchase_bill_lines', lineId)
+      require(__hooks + '/purchase-integrity.cjs').syncCastingLotForLine(e.app, line, {
+        authId: e.auth ? e.auth.id : '',
+      })
+    } catch (err) {
+      if (err instanceof BadRequestError) throw err
+    }
+  }
+  e.next()
+}
+
+onRecordAfterCreateSuccess(syncLotOnBardanChange, 'purchase_bardan')
+onRecordAfterUpdateSuccess(syncLotOnBardanChange, 'purchase_bardan')

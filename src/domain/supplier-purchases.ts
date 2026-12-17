@@ -203,3 +203,103 @@ export function syncBardanWithLines<T extends {
     }
   })
 }
+
+const VALID_ADJUSTMENT_TYPES = new Set<string>(PURCHASE_ADJUSTMENT_TYPES)
+
+/**
+ * Per A1 workflow rule: quality_cut must be positive (applied as deduction),
+ * while labour, transport, and other allow signed (+/-) non-zero integers.
+ */
+export function validatePurchaseAdjustment(
+  adjustment: { type: string; amountPaise: number },
+  index?: number,
+): void {
+  const prefix = index == null ? 'Adjustment' : `Adjustment ${index + 1}`
+  if (!VALID_ADJUSTMENT_TYPES.has(adjustment.type)) {
+    throw new Error(`${prefix} has an invalid type.`)
+  }
+  if (!Number.isSafeInteger(adjustment.amountPaise) || adjustment.amountPaise === 0) {
+    throw new Error(`${prefix} amount must be a non-zero integer in paise.`)
+  }
+  if (adjustment.type === 'quality_cut' && adjustment.amountPaise < 0) {
+    throw new Error(`${prefix} quality cut must be positive (it is subtracted automatically).`)
+  }
+}
+
+export function validateBillAdjustments(
+  adjustments: readonly { type: string; amountPaise: number }[] | undefined,
+): void {
+  for (const [index, adj] of (adjustments ?? []).entries()) {
+    validatePurchaseAdjustment(adj, index)
+  }
+}
+
+export type ReconciledBillAllocation = {
+  updates: Array<{ id: string; paymentId: string; beforeAmountPaise: number; nextAmountPaise: number }>
+  deletes: Array<{ id: string; paymentId: string; beforeAmountPaise: number }>
+  releasedPaise: number
+}
+
+/**
+ * Compute trim/unpin actions when a bill is cancelled, switched pool, or edited
+ * below its existing manual payment allocations.
+ */
+export function reconcileBillAllocations(options: {
+  billNetPaise: number
+  cancelled: boolean
+  poolChanged: boolean
+  allocations: readonly { id: string; paymentId: string; amountPaise: number }[]
+}): ReconciledBillAllocation {
+  const updates: ReconciledBillAllocation['updates'] = []
+  const deletes: ReconciledBillAllocation['deletes'] = []
+  let releasedPaise = 0
+
+  if (options.cancelled || options.poolChanged || options.billNetPaise <= 0) {
+    for (const alloc of options.allocations) {
+      deletes.push({ id: alloc.id, paymentId: alloc.paymentId, beforeAmountPaise: alloc.amountPaise })
+      releasedPaise += alloc.amountPaise
+    }
+    return { updates, deletes, releasedPaise }
+  }
+
+  let remainingNet = options.billNetPaise
+  for (const alloc of options.allocations) {
+    if (alloc.amountPaise <= remainingNet) {
+      remainingNet -= alloc.amountPaise
+    } else if (remainingNet > 0) {
+      const nextAmountPaise = remainingNet
+      updates.push({
+        id: alloc.id,
+        paymentId: alloc.paymentId,
+        beforeAmountPaise: alloc.amountPaise,
+        nextAmountPaise,
+      })
+      releasedPaise += alloc.amountPaise - nextAmountPaise
+      remainingNet = 0
+    } else {
+      deletes.push({ id: alloc.id, paymentId: alloc.paymentId, beforeAmountPaise: alloc.amountPaise })
+      releasedPaise += alloc.amountPaise
+    }
+  }
+  return { updates, deletes, releasedPaise }
+}
+
+/** Normalize supplier_bill_no for soft duplicate detection on active bills. */
+export function findDuplicateSupplierBillNos<
+  T extends { id: string; supplierId: string; supplierBillNo?: string; cancelled?: boolean },
+>(
+  bills: readonly T[],
+  supplierId: string,
+  supplierBillNo: string,
+  excludeBillId?: string,
+): T[] {
+  const target = supplierBillNo.trim().toLowerCase()
+  if (!target || !supplierId) return []
+  return bills.filter(
+    (b) =>
+      !b.cancelled &&
+      b.id !== excludeBillId &&
+      b.supplierId === supplierId &&
+      (b.supplierBillNo ?? '').trim().toLowerCase() === target,
+  )
+}

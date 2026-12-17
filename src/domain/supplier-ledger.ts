@@ -47,6 +47,8 @@ export type SupplierLedgerEntry = {
   kind: string
   /** signed delta in we-owe paise; 0 for informational rows */
   amountPaise: number
+  /** memo-only rupee value (e.g. bardan cash_back), never affects balance */
+  memoPaise?: number
   /** running balance AFTER this entry, within the requested pool scope */
   balancePaise: number
   label?: string
@@ -153,6 +155,7 @@ export function buildSupplierLedger(input: SupplierLedgerInput): SupplierLedgerR
         pool: bill.pool,
         kind: entry.method === 'deduct' ? 'bardan_deduct' : entry.method === 'advance' ? 'bardan_advance' : entry.method,
         amountPaise,
+        ...(entry.method === 'cash_back' ? { memoPaise: entry.cashAmountPaise ?? 0 } : {}),
         balancePaise: 0,
         label: entry.note ?? '',
       },

@@ -212,20 +212,20 @@ describe('Purchase Audit Log Integration', () => {
   it('records an audit row when cancelling a purchase bill', async () => {
     await cancelPurchaseBill('bill_1', 'Duplicate invoice entered')
 
-    expect(batchUpdateMock).toHaveBeenCalledWith('purchase_bills', 'bill_1', { cancelled: true, cancel_reason: 'Duplicate invoice entered' })
+    expect(batchUpdateMock).toHaveBeenCalledWith('purchase_bills', 'bill_1', { cancelled: true, cancel_reason: 'Duplicate invoice entered', revision: 1 })
     expect(batchCreateMock).toHaveBeenCalledWith('purchase_audit_log',
       expect.objectContaining({
         collection: 'purchase_bills',
         record_id: 'bill_1',
         action: 'cancel',
-        after_json: JSON.stringify({ cancelled: true, cancel_reason: 'Duplicate invoice entered' }),
+        after_json: JSON.stringify({ cancelled: true, cancel_reason: 'Duplicate invoice entered', revision: 1 }),
       }),
     )
   })
 
   it('voids a supplier payment and records its audit entry in the same batch', async () => {
     await cancelSupplierPayment('pay_1', 'Duplicate transfer')
-    expect(batchUpdateMock).toHaveBeenCalledWith('supplier_payments', 'pay_1', { cancelled: true, cancel_reason: 'Duplicate transfer' })
+    expect(batchUpdateMock).toHaveBeenCalledWith('supplier_payments', 'pay_1', { cancelled: true, cancel_reason: 'Duplicate transfer', revision: 1 })
     expect(batchCreateMock).toHaveBeenCalledWith('purchase_audit_log', expect.objectContaining({ collection: 'supplier_payments', record_id: 'pay_1', action: 'cancel' }))
     expect(batchSendMock).toHaveBeenCalledTimes(1)
   })

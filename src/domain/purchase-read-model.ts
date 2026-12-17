@@ -134,6 +134,8 @@ export function buildPurchaseReadModel(
     const bardan = groups.bardanByBill.get(bill.id) ?? []
     const settlement = billSettlements.get(bill.id)
     const totalWeightG = lines.reduce((sum, line) => sum + line.weightG, 0)
+    const deductedBardanG = bardan.reduce((sum, entry) => sum + (entry.method === 'deduct' ? entry.bardanG : 0), 0)
+    const netWeightG = Math.max(0, totalWeightG - deductedBardanG)
     const netPaise = settlement?.netPaise ?? 0
     return {
       id: bill.id, inNo: bill.inNo, date: bill.date, created: bill.created, supplierId: bill.supplierId,
@@ -141,8 +143,8 @@ export function buildPurchaseReadModel(
       pool: bill.pool, taxMode: bill.taxMode, gstRateBp: bill.gstRateBp,
       supplierBillNo: bill.supplierBillNo, vehicleNo: bill.vehicleNo, privateNote: bill.privateNote,
       userNote: extractUserNote(bill.privateNote), bagsAtReceiptKg: parseBagsAtReceiptKg(bill.privateNote),
-      photos: bill.photos, cancelled: bill.cancelled, cancelReason: bill.cancelReason,
-      totalWeightG, totalKg: totalWeightG / 1000, netPaise,
+      photos: bill.photos, cancelled: bill.cancelled, cancelReason: bill.cancelReason, revision: bill.revision,
+      totalWeightG, deductedBardanG, netWeightG, totalKg: totalWeightG / 1000, netPaise,
       paidPaise: settlement?.paidPaise ?? 0,
       duePaise: settlement?.duePaise ?? (bill.cancelled ? 0 : netPaise),
       status: settlement?.status ?? (bill.cancelled ? 'cancelled' : 'open'),
@@ -152,14 +154,21 @@ export function buildPurchaseReadModel(
   })
   const payments: EnrichedSupplierPayment[] = [...groups.payments].reverse().map((payment) => {
     const appliedPaise = paymentSettlements.get(payment.id)?.appliedPaise ?? 0
+    const rawPins = groups.allocationsByPayment.get(payment.id) ?? []
+    const validPins = rawPins.flatMap((pin) => {
+      const targetBill = groups.billById.get(pin.billId)
+      if (!targetBill || targetBill.cancelled || targetBill.pool !== payment.pool) return []
+      const billRow = billSettlements.get(pin.billId)
+      const cap = billRow ? Math.min(pin.amountPaise, billRow.netPaise) : pin.amountPaise
+      if (cap <= 0) return []
+      return [{ billId: pin.billId, inNo: targetBill.inNo, amountPaise: cap, isManual: true }]
+    })
     return {
       ...payment,
       supplierName: supplierById.get(payment.supplierId)?.companyName ?? 'Unknown Supplier',
       appliedPaise,
       advancePaise: !payment.cancelled && CREDIT_KINDS.has(payment.kind) ? Math.max(0, payment.amountPaise - appliedPaise) : 0,
-      allocations: (groups.allocationsByPayment.get(payment.id) ?? []).map((pin) => ({
-        billId: pin.billId, inNo: groups.billById.get(pin.billId)?.inNo ?? '', amountPaise: pin.amountPaise, isManual: true,
-      })),
+      allocations: validPins,
     }
   })
   return {

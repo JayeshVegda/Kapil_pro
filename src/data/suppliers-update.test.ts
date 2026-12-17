@@ -229,7 +229,7 @@ describe('updatePurchaseBill line preservation', () => {
     const bardanIdx = ops.findIndex((o) => o.collection === 'purchase_bardan' && o.op === 'update' && o.id === 'BD1')
     expect(payIdx).toBeGreaterThan(-1)
     expect(bardanIdx).toBeGreaterThan(payIdx)
-    expect(ops[payIdx].payload).toEqual({ amount_paise: 150000 })
+    expect(ops[payIdx].payload).toEqual({ amount_paise: 150000, revision: 1 })
     expect(ops[bardanIdx].payload).toEqual({ rate_milli: 750000, credit_paise: 150000, revision: 3 })
   })
 })
