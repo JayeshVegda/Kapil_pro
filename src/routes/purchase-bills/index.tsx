@@ -9,10 +9,9 @@ import {
   Printer,
   Search,
   Trash2,
-  X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LogsPager, defaultLogFromDate, useLogsPager } from '@/components/logging/logs-shell'
+import { LogsPager, useLogsPager } from '@/components/logging/logs-shell'
 import { z } from 'zod'
 import { PurchasesShell } from '@/components/suppliers/purchases-shell'
 import { BillChitty } from '@/components/suppliers/bill-chitty'
@@ -21,9 +20,8 @@ import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-b
 import { ManageBardanModal, CancelBillModal, AttachPaymentModal } from '@/components/suppliers/bill-modals'
 import { PurchaseBillEditDialog } from '@/components/suppliers/purchase-bill-editor'
 import { itemsSummary } from '@/components/suppliers/purchase-bills-table'
-import { SearchableCombobox } from '@/components/ui/searchable-combobox'
 import { listPurchaseItems, type EnrichedPurchaseBill } from '@/data/suppliers'
-import { purchaseBillQueryOptions, purchaseBillsQueryOptions, supplierContextQueryOptions, supplierPaymentsQueryOptions, suppliersSummaryQueryOptions } from '@/data/purchase-queries'
+import { purchaseBillQueryOptions, purchaseBillsQueryOptions, supplierContextQueryOptions, supplierPaymentsQueryOptions } from '@/data/purchase-queries'
 import { computeDaysSince } from '@/domain/supplier-purchases'
 import { formatFullDate, getLocalIsoDate } from '@/lib/date'
 import { formatPaiseInr } from '@/lib/inr-format'
@@ -51,22 +49,12 @@ type TabKey = 'remaining' | 'open' | 'partial' | 'nil' | 'all' | 'cancelled' | '
 type ModalKind = null | 'cancelBill' | 'bardan' | 'attachPayment' | 'print'
 type PayKindFilter = 'payment' | 'paid_on_behalf' | 'settle_off' | 'refund_received' | 'bardan_advance'
 
-const PAY_KIND_OPTIONS: Array<[PayKindFilter, string]> = [
-  ['payment', 'Payment'],
-  ['paid_on_behalf', 'On behalf'],
-  ['settle_off', 'Settle off'],
-  ['refund_received', 'Refund'],
-  ['bardan_advance', 'Bardan advance'],
-]
-
-const TAB_LABELS: Record<TabKey, string> = {
-  remaining: 'Remaining bills',
-  open: 'Open bills',
-  partial: 'Partially paid bills',
-  nil: 'Done (NIL) bills',
-  all: 'All bills',
-  cancelled: 'Cancelled bills',
-  bardan: 'Bills with bardan pending',
+const PAY_KIND_LABELS: Record<PayKindFilter, string> = {
+  payment: 'Payment',
+  paid_on_behalf: 'On behalf',
+  settle_off: 'Settle off',
+  refund_received: 'Refund',
+  bardan_advance: 'Bardan advance',
 }
 
 function formatAgeLabel(days: number): string {
@@ -90,12 +78,11 @@ function PurchaseBillsPage() {
   const supplierFilter = routeSearch.supplier
   const tab: TabKey = routeSearch.tab ?? 'remaining'
   const poolFilter = (routeSearch.pool as PoolFilter) ?? 'all'
-  const query = routeSearch.q ?? ''
+  const query = routeSearch.q ?? routeSearch.payq ?? ''
   const todayIso = useMemo(() => getLocalIsoDate(), [])
-  const fromDate = routeSearch.from ?? defaultLogFromDate(todayIso)
+  const fromDate = routeSearch.from ?? ''
   const toDate = routeSearch.to ?? ''
   const kindFilter = routeSearch.kind as PayKindFilter | undefined
-  const payQuery = routeSearch.payq ?? ''
 
   const navigate = useNavigate()
   const previewCardRef = useRef<HTMLDivElement>(null)
@@ -103,20 +90,9 @@ function PurchaseBillsPage() {
   const [selectedId, setSelectedId] = useState<string>(routeSearch.billId ?? '')
   const [modal, setModal] = useState<ModalKind>(null)
   const [editingBill, setEditingBill] = useState<{ id: string; inNo: string } | null>(null)
-  // 1. Load bills and suppliers
+  // 1. Load bills and payments
   const billsQuery = useQuery(purchaseBillsQueryOptions())
   const paymentsQuery = useQuery(supplierPaymentsQueryOptions())
-  const suppliersQuery = useQuery(suppliersSummaryQueryOptions())
-
-  const supplierOptions = useMemo(
-    () => [
-      { id: '', name: 'All suppliers' },
-      ...(suppliersQuery.data ?? [])
-        .filter((s) => s.supplier.active)
-        .map((s) => ({ id: s.supplier.id, name: s.supplier.companyName })),
-    ],
-    [suppliersQuery.data],
-  )
 
   const allBills = useMemo(
     () =>
@@ -154,8 +130,10 @@ function PurchaseBillsPage() {
         const inMatch = bill.inNo.toLowerCase().includes(needle)
         const supplierMatch = bill.supplierName.toLowerCase().includes(needle)
         const billNoMatch = (bill.supplierBillNo ?? '').toLowerCase().includes(needle)
+        const dateMatch = formatFullDate(bill.date).toLowerCase().includes(needle) || bill.date.includes(needle)
+        const poolMatch = bill.pool.toLowerCase().includes(needle)
         const itemMatch = (bill.lines ?? []).some((l) => [l.itemName, itemNames.get(l.itemId ?? '')].some((name) => name?.toLowerCase().includes(needle)))
-        if (!inMatch && !supplierMatch && !billNoMatch && !itemMatch) return false
+        if (!inMatch && !supplierMatch && !billNoMatch && !dateMatch && !poolMatch && !itemMatch) return false
       }
       return true
     })
@@ -200,24 +178,27 @@ function PurchaseBillsPage() {
   }, [preTabBills, tab])
   const billsPager = useLogsPager(filteredBills)
   const filteredPayments = useMemo(() => {
-    const payNeedle = payQuery.trim().toLowerCase()
+    const payNeedle = query.trim().toLowerCase()
     return (paymentsQuery.data ?? [])
       .filter((payment) => {
-        if (payment.date >= fromDate && (!toDate || payment.date <= toDate) && (!supplierFilter || payment.supplierId === supplierFilter)) {
+        if ((!fromDate || payment.date >= fromDate) && (!toDate || payment.date <= toDate) && (!supplierFilter || payment.supplierId === supplierFilter)) {
           if (poolFilter !== 'all' && payment.pool !== poolFilter) return false
           if (kindFilter && payment.kind !== kindFilter) return false
           if (payNeedle) {
             const refMatch = (payment.reference ?? '').toLowerCase().includes(payNeedle)
             const payeeMatch = (payment.payeeName ?? '').toLowerCase().includes(payNeedle)
             const supplierMatch = payment.supplierName.toLowerCase().includes(payNeedle)
-            if (!refMatch && !payeeMatch && !supplierMatch) return false
+            const kindMatch = (PAY_KIND_LABELS[payment.kind as PayKindFilter] ?? payment.kind).toLowerCase().includes(payNeedle)
+            const poolMatch = payment.pool.toLowerCase().includes(payNeedle)
+            const dateMatch = formatFullDate(payment.date).toLowerCase().includes(payNeedle)
+            if (!refMatch && !payeeMatch && !supplierMatch && !kindMatch && !poolMatch && !dateMatch) return false
           }
           return true
         }
         return false
       })
       .sort((a, b) => `${b.date}|${b.created}|${b.id}`.localeCompare(`${a.date}|${a.created}|${a.id}`))
-  }, [paymentsQuery.data, fromDate, toDate, supplierFilter, poolFilter, kindFilter, payQuery])
+  }, [paymentsQuery.data, fromDate, toDate, supplierFilter, poolFilter, kindFilter, query])
   const paymentsPager = useLogsPager(filteredPayments)
 
   // Keep selectedId valid
@@ -274,216 +255,189 @@ function PurchaseBillsPage() {
 
   const isPaymentsView = routeSearch.view === 'payments'
 
-  const clearAllFilters = () => {
-    void navigate({ to: '/purchase-bills', search: { billId: routeSearch.billId, view: routeSearch.view } })
-  }
-
-  const activeChips: Array<{ key: string; label: string; onClear: () => void }> = [
-    supplierFilter && { key: 'supplier', label: `Supplier: ${supplierOptions.find((s) => s.id === supplierFilter)?.name ?? supplierFilter.slice(0, 10)}…`, onClear: () => updateUrlFilter({ supplier: undefined }) },
-    tab !== 'remaining' && { key: 'tab', label: TAB_LABELS[tab], onClear: () => updateUrlFilter({ tab: undefined }) },
-    poolFilter !== 'all' && { key: 'pool', label: poolFilter === 'kacha' ? 'Kacha' : 'GST', onClear: () => updateUrlFilter({ pool: undefined }) },
-    query && { key: 'q', label: `“${query}”`, onClear: () => updateUrlFilter({ q: undefined }) },
-    routeSearch.from && { key: 'from', label: `From ${fromDate}`, onClear: () => updateUrlFilter({ from: undefined }) },
-    toDate && { key: 'to', label: `To ${toDate}`, onClear: () => updateUrlFilter({ to: undefined }) },
-    isPaymentsView && kindFilter && { key: 'kind', label: PAY_KIND_OPTIONS.find(([k]) => k === kindFilter)?.[1] ?? kindFilter, onClear: () => updateUrlFilter({ kind: undefined }) },
-    isPaymentsView && payQuery && { key: 'payq', label: `Payee/Ref: ${payQuery}`, onClear: () => updateUrlFilter({ payq: undefined }) },
-  ].filter((chip): chip is { key: string; label: string; onClear: () => void } => Boolean(chip))
+  const renderViewSwitch = () => (
+    <div className="inline-flex shrink-0 rounded-md border border-border bg-secondary p-0.5 text-[11px]" role="group" aria-label="View switch">
+      {(['bills', 'payments'] as const).map((view) => {
+        const active = isPaymentsView === (view === 'payments')
+        return (
+          <button
+            key={view}
+            type="button"
+            onClick={() => updateUrlFilter({ view: view === 'bills' ? undefined : view })}
+            className={`rounded px-2.5 py-0.5 font-medium transition ${
+              active
+                ? 'bg-card font-semibold text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {view === 'bills' ? 'Bills' : 'Payments'}
+          </button>
+        )
+      })}
+    </div>
+  )
 
   return (
     <div className="w-full px-3 pb-10 pt-3 sm:px-4 lg:px-6">
-      <div className="mb-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {/* View switch */}
-          <div className="flex w-fit gap-1 rounded-lg bg-slate-50 p-1">
-            {(['bills', 'payments'] as const).map((view) => (
-              <button
-                key={view}
-                type="button"
-                className={`rounded-md px-3 py-1 ${isPaymentsView === (view === 'payments') ? 'bg-white font-semibold shadow-sm' : ''}`}
-                onClick={() => updateUrlFilter({ view })}
-              >
-                {view === 'bills' ? 'Bills' : 'Payments'}
-              </button>
-            ))}
-          </div>
-          {/* Date window */}
-          <label htmlFor="purchase-bills-from" className="flex items-center gap-1.5 text-slate-600">
-            From
-            <input
-              id="purchase-bills-from"
-              type="date"
-              value={fromDate}
-              onChange={(event) => updateUrlFilter({ from: event.target.value || '1900-01-01' })}
-              className="h-7 rounded-md border border-slate-300 bg-white px-2"
-            />
-          </label>
-          <button type="button" onClick={() => updateUrlFilter({ from: '1900-01-01' })} className="h-7 rounded-md border border-slate-300 bg-white px-2 whitespace-nowrap">Load all history</button>
-          {isPaymentsView && (
-            <>
-              <select
-                aria-label="Payment kind filter"
-                value={kindFilter ?? ''}
-                onChange={(event) => updateUrlFilter({ kind: event.target.value as PayKindFilter || undefined })}
-                className="h-7 rounded-md border border-slate-300 bg-white px-2"
-              >
-                <option value="">All kinds</option>
-                {PAY_KIND_OPTIONS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-              <select
-                aria-label="Payment pool filter"
-                value={poolFilter}
-                onChange={(event) => updateUrlFilter({ pool: event.target.value as PoolFilter || undefined })}
-                className="h-7 rounded-md border border-slate-300 bg-white px-2"
-              >
-                <option value="all">Both pools</option>
-                <option value="kacha">Kacha</option>
-                <option value="gst">GST</option>
-              </select>
-              <label htmlFor="purchase-payq" className="sr-only">Payee or reference</label>
-              <input
-                id="purchase-payq"
-                type="search"
-                value={payQuery}
-                onChange={(event) => updateUrlFilter({ payq: event.target.value || undefined })}
-                placeholder="Payee / reference…"
-                className="h-7 w-44 rounded-md border border-slate-300 bg-white px-2"
-              />
-            </>
-          )}
-        </div>
-        {/* Active-filter chips */}
-        {activeChips.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5">
-            {activeChips.map((chip) => (
-              <span key={chip.key} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                {chip.label}
-                <button
-                  type="button"
-                  aria-label={`Clear ${chip.label}`}
-                  onClick={chip.onClear}
-                  className="rounded-full text-slate-400 transition hover:text-slate-800"
-                >
-                  <X size={11} />
-                </button>
-              </span>
-            ))}
-            <button type="button" onClick={clearAllFilters} className="ml-auto text-[11px] font-semibold text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline">
-              Clear all
-            </button>
-          </div>
-        )}
-      </div>
-      {routeSearch.view === 'payments' ? <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold text-slate-900">Purchase payments</h2><Link to="/new-supplier-payment" className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">New payment</Link></div>
-        {paymentsQuery.isLoading ? <p className="text-xs text-slate-500">Loading payments…</p> : paymentsQuery.isError ? <p role="alert" className="text-xs text-rose-700">Payments could not load.</p> : <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-xs">
-            <thead className="bg-slate-50 text-left uppercase text-slate-500"><tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Kind</th><th className="px-3 py-2">Pool</th><th className="px-3 py-2">Payee / Ref</th><th className="px-3 py-2 text-right">Amount</th></tr></thead>
-            <tbody>{paymentsPager.pageRows.map((payment) => <tr key={payment.id} className="border-t border-slate-100"><td className="px-3 py-2">{formatFullDate(payment.date)}</td><td className="px-3 py-2">{payment.supplierName}</td><td className="px-3 py-2">{payment.kind}</td><td className="px-3 py-2">{payment.pool}</td><td className="max-w-[180px] truncate px-3 py-2 text-slate-600" title={payment.payeeName ? `${payment.payeeName} · ${payment.reference}` : payment.reference}>{payment.payeeName || payment.reference || '—'}</td><td className="px-3 py-2 text-right font-mono tabular-nums">{formatPaiseInr(payment.amountPaise)}</td></tr>)}</tbody>
-          </table>
-          <LogsPager {...paymentsPager} />
-        </div>}
-      </section> : <>
-      <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* ================= LEFT COLUMN: BILL LIST (End-to-End full glance height) ================= */}
-        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm xl:col-span-5 flex flex-col xl:h-[calc(100vh-6.5rem)]">
-          {/* Minimal Header: Title + Search */}
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-foreground">
-              Bills
-              <span className="ml-1.5 rounded-full bg-secondary px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
-                {filteredBills.length}
-              </span>
-            </h3>
-
-            <label className="relative w-44 max-w-full">
+      {isPaymentsView ? (
+        <section className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+          {/* Line 1: Single Search Box + View Switch + New Payment */}
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <label className="relative min-w-[220px] flex-1 max-w-md">
               <Search
                 size={13}
                 className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
               <input
                 type="search"
-                className="h-7 w-full rounded-md border border-border bg-card pl-7 pr-2 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                className="h-8 w-full rounded-md border border-border bg-card pl-7 pr-2.5 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                value={query}
+                onChange={(e) => updateUrlFilter({ q: e.target.value, payq: undefined })}
+                placeholder="Search supplier, kind, pool, payee, ref…"
+                aria-label="Search payments"
+              />
+            </label>
+            <div className="ml-auto flex items-center gap-2">
+              {renderViewSwitch()}
+              <Link to="/new-supplier-payment" className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white">
+                New payment
+              </Link>
+            </div>
+          </div>
+          {paymentsQuery.isLoading ? (
+            <p className="text-xs text-muted-foreground">Loading payments…</p>
+          ) : paymentsQuery.isError ? (
+            <p role="alert" className="text-xs text-rose-700">Payments could not load.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[780px] text-xs">
+                <thead className="bg-secondary/70 text-left uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Date</th>
+                    <th className="px-3 py-2">Supplier</th>
+                    <th className="px-3 py-2">Kind</th>
+                    <th className="px-3 py-2">Pool</th>
+                    <th className="px-3 py-2">Payee / Ref</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paymentsPager.pageRows.map((payment) => (
+                    <tr key={payment.id} className="border-t border-border/60">
+                      <td className="px-3 py-2">{formatFullDate(payment.date)}</td>
+                      <td className="px-3 py-2">{payment.supplierName}</td>
+                      <td className="px-3 py-2">{PAY_KIND_LABELS[payment.kind as PayKindFilter] ?? payment.kind}</td>
+                      <td className="px-3 py-2 uppercase">{payment.pool}</td>
+                      <td
+                        className="max-w-[180px] truncate px-3 py-2 text-muted-foreground"
+                        title={payment.payeeName ? `${payment.payeeName} · ${payment.reference}` : payment.reference}
+                      >
+                        {payment.payeeName || payment.reference || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPaiseInr(payment.amountPaise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <LogsPager {...paymentsPager} />
+            </div>
+          )}
+        </section>
+      ) : (
+      <>
+      <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* ================= LEFT COLUMN: BILL LIST (End-to-End full glance height) ================= */}
+        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm xl:col-span-5 flex flex-col xl:h-[calc(100vh-6.5rem)]">
+          {/* Line 1: Single Search Box + Filter/View Box */}
+          <div className="mb-2 flex items-center gap-2">
+            <label className="relative min-w-0 flex-1">
+              <Search
+                size={13}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+              />
+              <input
+                type="search"
+                className="h-8 w-full rounded-md border border-border bg-card pl-7 pr-2.5 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
                 value={query}
                 onChange={(e) => updateUrlFilter({ q: e.target.value })}
-                placeholder="Search bills…"
+                placeholder="Search bill #, supplier, item…"
                 aria-label="Filter bills"
               />
             </label>
+            {renderViewSwitch()}
           </div>
 
-          {/* Status Tabs (theme-token blue selection highlight) */}
-          <div className="mb-2 flex flex-wrap items-center gap-1 text-[11px]">
-            {(
-              [
-                ['remaining', 'Remaining'],
-                ['open', 'Open'],
-                ['partial', 'Partial'],
-                ['nil', 'Done'],
-              ] as Array<[TabKey, string]>
-            ).map(([key, label]) => {
-              const active = tab === key
-              const count = tabCounts[key]
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => updateUrlFilter({ tab: key === 'remaining' ? undefined : key })}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${
-                    active
-                      ? 'border-blue-200 bg-accent font-semibold text-accent-foreground'
-                      : 'border-transparent bg-secondary text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <span>{label}</span>
-                  <span className={`font-mono text-[11px] tabular-nums ${active ? 'font-bold text-accent-foreground' : 'text-muted-foreground/80'}`}>
-                    {count}
-                  </span>
-                </button>
-              )
-            })}
-            <select
-              aria-label="More bill filters"
-              value={tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''}
-              onChange={(event) => updateUrlFilter({ tab: event.target.value ? (event.target.value as TabKey) : undefined })}
-              className={`ml-auto h-6 rounded-md border px-1.5 text-[11px] outline-none transition ${
-                tab === 'all' || tab === 'bardan' || tab === 'cancelled'
-                  ? 'border-blue-200 bg-accent font-semibold text-accent-foreground'
-                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <option value="">More</option>
-              <option value="all">All ({tabCounts.all})</option>
-              <option value="bardan">Bardan ({tabCounts.bardan})</option>
-              <option value="cancelled">Cancelled ({tabCounts.cancelled})</option>
-            </select>
-          </div>
-
-          {/* Supplier & Pool */}
-          <div className="mb-2 flex items-center gap-1.5">
-            <div className="min-w-0 flex-1">
-              <SearchableCombobox
-                options={supplierOptions}
-                value={supplierFilter ?? ''}
-                onChange={(val) => updateUrlFilter({ supplier: val || undefined })}
-                placeholder="All suppliers"
-                inputClassName="h-7 w-full rounded-md border border-border bg-card px-2 text-[11px] text-foreground outline-none focus:border-slate-500"
-              />
+          {/* Line 2: Status Tabs + More + Pool Radio Buttons (all in same line) */}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border pb-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {(
+                [
+                  ['remaining', 'Remaining'],
+                  ['open', 'Open'],
+                  ['partial', 'Partial'],
+                  ['nil', 'Done'],
+                ] as Array<[TabKey, string]>
+              ).map(([key, label]) => {
+                const active = tab === key
+                const count = tabCounts[key]
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => updateUrlFilter({ tab: key === 'remaining' ? undefined : key })}
+                    className={`-mb-[7px] inline-flex items-baseline gap-1 border-b-2 pb-1.5 transition ${
+                      active
+                        ? 'border-accent-foreground font-semibold text-accent-foreground'
+                        : 'border-transparent font-medium text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className={`font-mono text-[10px] tabular-nums ${active ? 'font-bold text-accent-foreground' : 'text-muted-foreground/80'}`}>
+                      {count}
+                    </span>
+                  </button>
+                )
+              })}
+              <select
+                aria-label="More bill filters"
+                value={tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''}
+                onChange={(event) => updateUrlFilter({ tab: event.target.value ? (event.target.value as TabKey) : undefined })}
+                className={`h-5 bg-transparent pr-1 text-[11px] outline-none transition cursor-pointer ${
+                  tab === 'all' || tab === 'bardan' || tab === 'cancelled'
+                    ? 'font-semibold text-accent-foreground'
+                    : 'font-medium text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <option value="">More</option>
+                <option value="all">All ({tabCounts.all})</option>
+                <option value="bardan">Bardan ({tabCounts.bardan})</option>
+                <option value="cancelled">Cancelled ({tabCounts.cancelled})</option>
+              </select>
             </div>
-            <div className="inline-flex shrink-0 rounded-md border border-border bg-secondary p-0.5 text-[11px]">
-              {(['all', 'kacha', 'gst'] as PoolFilter[]).map((pf) => (
-                <button
-                  key={pf}
-                  type="button"
-                  onClick={() => updateUrlFilter({ pool: pf })}
-                  className={`rounded px-2 py-0.5 font-medium transition ${
-                    poolFilter === pf
-                      ? 'bg-card font-semibold text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {pf === 'all' ? 'All' : pf === 'kacha' ? 'Kacha' : 'GST'}
-                </button>
-              ))}
+
+            <div className="flex shrink-0 items-center gap-2.5" role="radiogroup" aria-label="Bill pool filter">
+              {(['all', 'kacha', 'gst'] as PoolFilter[]).map((pf) => {
+                const checked = poolFilter === pf
+                const label = pf === 'all' ? 'All' : pf === 'kacha' ? 'Kacha' : 'GST'
+                return (
+                  <label
+                    key={pf}
+                    className={`inline-flex cursor-pointer items-center gap-1 select-none ${
+                      checked ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="purchase-bill-pool"
+                      value={pf}
+                      checked={checked}
+                      onChange={() => updateUrlFilter({ pool: pf })}
+                      className="h-3 w-3 accent-blue-700 cursor-pointer"
+                    />
+                    <span>{label}</span>
+                  </label>
+                )
+              })}
             </div>
           </div>
 
@@ -710,7 +664,7 @@ function PurchaseBillsPage() {
         </div>
       </section>
       <LogsPager {...billsPager} />
-      </>}
+      </>)}
 
       {/* Modals */}
       {modal === 'print' && chittyData && <PurchaseChittyPrintDialog key={chittyData.inNo} data={chittyData} onClose={() => setModal(null)} />}
