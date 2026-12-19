@@ -49,7 +49,7 @@ export function PurchaseChittyPrintDialog({ data, onClose }: { data: BillChittyD
       <style>{PURCHASE_SHEET_STYLES}</style>
       <header className="border-b px-4 py-3 sm:px-5">
         <DialogTitle>Print purchase chitty · {data.inNo}</DialogTitle>
-        <DialogDescription>A4 portrait · 84 mm compact slip</DialogDescription>
+        <DialogDescription>A4 portrait · 94 mm compact slip</DialogDescription>
       </header>
       <div className="grid min-w-0 gap-2 bg-slate-50 p-2 sm:grid-cols-[12rem_minmax(0,1fr)]">
         <aside className="space-y-3 self-start rounded-lg border bg-white p-2.5 text-xs">

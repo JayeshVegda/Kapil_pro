@@ -3,9 +3,9 @@ import { purchasePrintSlots, type PurchasePrintCorner } from './purchase-print-l
 import { fitsPurchasePrintSheet, sizePurchaseCutGuide } from '@/lib/purchase-print-sheet'
 
 it.each([
-  ['top-left', 8, 8], ['top-right', 118, 8], ['bottom-left', 8, 151], ['bottom-right', 118, 151],
+  ['top-left', 6, 6], ['top-right', 110, 6], ['bottom-left', 6, 151], ['bottom-right', 110, 151],
 ] as const)('places one compact slip in the %s quadrant', (corner, left, top) => {
-  expect(purchasePrintSlots('single', corner)).toEqual([{ column: corner.endsWith('left') ? 'left' : 'right', left, top, width: 84, height: 137, copy: undefined }])
+  expect(purchasePrintSlots('single', corner)).toEqual([{ column: corner.endsWith('left') ? 'left' : 'right', left, top, width: 94, height: 137, copy: undefined }])
 })
 
 it('keeps Original on the left and Duplicate on the right, on the selected row', () => {

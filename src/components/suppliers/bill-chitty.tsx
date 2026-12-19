@@ -117,7 +117,7 @@ const rateDisplay = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
 const weightDisplay = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 })
 const chittyWeight = new Intl.NumberFormat('en-IN', { useGrouping: false, minimumFractionDigits: 3, maximumFractionDigits: 3 })
 const formatLineWeight = (grams: number) => chittyWeight.format(grams / 1000)
-const breakdownCardClass = 'mt-2 rounded-md border border-border bg-secondary/70 px-3 py-2 text-[11px] leading-snug print:[print-color-adjust:exact]'
+const breakdownCardClass = 'mt-2 rounded-md border border-border bg-secondary/70 px-2 py-2 text-[11px] leading-snug print:[print-color-adjust:exact]'
 export const formatChittyRate = (rateMilli: number) => `₹${rateDisplay.format(rateMilli / 1000)}`
 const signedMoney = (paise: number) => `${paise < 0 ? '−' : '+'}${formatPaiseInr(Math.abs(paise))}`
 
@@ -209,15 +209,15 @@ export function BillChitty({
 
   return (
     <article aria-label="Purchase bill" className={`${supplier ? compactPrint ? 'purchase-compact-chitty' : 'print-chitty' : 'print:hidden'} @container mx-auto w-full border border-border bg-card text-xs text-foreground ${compactPrint ? 'rounded-md p-2' : density === 'dialog' ? 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-5' : 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-6'}`}>
-      <header className={`border-b-2 pb-3 ${isGst ? 'border-due' : 'border-foreground'}`}>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <header className={`border-b-2 pb-2.5 ${compactPrint ? 'px-1.5' : 'pb-3'} ${isGst ? 'border-due' : 'border-foreground'}`}>
+        <div className={`flex justify-between gap-x-3 gap-y-1 ${compactPrint ? 'items-start' : 'flex-wrap items-baseline gap-x-4'}`}>
           <div data-chitty-part="supplier" className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="text-[11px] font-semibold tracking-wide text-muted-foreground">SUPPLIER</span>
             <span className={`min-w-0 break-words text-sm font-bold ${supplier ? 'text-foreground' : 'text-due'}`}>
               {supplier || 'Supplier not selected'}
             </span>
           </div>
-          <div className="flex shrink-0 items-baseline gap-3 tabular-nums">
+          <div className={`shrink-0 tabular-nums ${compactPrint ? 'text-right leading-tight' : 'flex items-baseline gap-3'}`}>
             <p className={`font-mono text-xs font-bold ${isGst ? 'text-due' : 'text-foreground'}`}>Bill No: {data.inNo || '—'}</p>
             <p className="text-xs text-muted-foreground">Date: {data.date ? formatFullDate(data.date) : '—'}</p>
           </div>
@@ -228,7 +228,7 @@ export function BillChitty({
         {data.cancelled && <p className="mt-1 font-bold text-due">VOID</p>}
       </header>
 
-      {!compactPrint && <div className={`mt-2 hidden print:block ${showBardanColumns ? '@lg:block' : '@sm:block'}`}>
+      <div className={compactPrint ? 'mt-1.5 block' : `mt-2 hidden print:block ${showBardanColumns ? '@lg:block' : '@sm:block'}`}>
         <table className="w-full border-collapse text-left tabular-nums">
           <thead className="border-b border-border bg-muted text-muted-foreground">
             <tr>
@@ -257,7 +257,7 @@ export function BillChitty({
                 <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right font-semibold">{formatPaiseInr(line.netPaise)}</td>
               </tr>
             ))}
-            {unassignedCredit !== 0 && <tr><th colSpan={showBardanColumns ? 6 : 3} scope="row" className="py-1">Unassigned Bardan deduction</th><td className="pr-2 text-right">{signedMoney(-unassignedCredit)}</td></tr>}
+            {unassignedCredit !== 0 && <tr><th colSpan={showBardanColumns ? 6 : 3} scope="row" className="py-1 pl-2">Unassigned Bardan deduction</th><td className="pr-2 text-right">{signedMoney(-unassignedCredit)}</td></tr>}
             {gstRateLabel && (
               <tr>
                 <td colSpan={showBardanColumns ? 5 : 2} />
@@ -267,8 +267,8 @@ export function BillChitty({
             )}
           </tbody>
         </table>
-      </div>}
-      <div className={compactPrint ? 'mt-2' : `mt-2 print:hidden ${showBardanColumns ? '@lg:hidden' : '@sm:hidden'}`}>
+      </div>
+      {!compactPrint && <div className={`mt-2 print:hidden ${showBardanColumns ? '@lg:hidden' : '@sm:hidden'}`}>
         <ol className="divide-y divide-border/50">
           {lines.map((line, index) => (
             <li key={line.id || index} className="py-2">
@@ -288,7 +288,7 @@ export function BillChitty({
           {unassignedCredit !== 0 && <li className="flex justify-between gap-2 py-1"><span>Unassigned Bardan deduction</span><span>{signedMoney(-unassignedCredit)}</span></li>}
           {gstRateLabel && <li className="flex justify-end gap-4 py-2 font-semibold tabular-nums"><span>{gstRateLabel}</span><span className="whitespace-nowrap">{gstAmount}</span></li>}
         </ol>
-      </div>
+      </div>}
 
       <section data-chitty-part="net" className="mt-2 border-y border-border bg-secondary/70 py-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-2">
@@ -343,7 +343,7 @@ export function BillChitty({
         </dl>
       </section>}
 
-      <section data-chitty-part="due" className={`mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t-2 pt-2.5 ${isGst ? 'border-due' : 'border-foreground'}`}>
+      <section data-chitty-part="due" className={`mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t-2 px-2 pt-2.5 ${isGst ? 'border-due' : 'border-foreground'}`}>
         <h2 className="font-bold tracking-wide text-foreground">{totals.duePaise === 0 && totals.advancePaise > 0 ? 'ADVANCE' : 'BALANCE DUE'}</h2>
         {totals.status === 'cancelled' ? <strong className="text-muted-foreground">VOID</strong>
           : totals.duePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums text-due">{formatPaiseInr(totals.duePaise)}</strong>

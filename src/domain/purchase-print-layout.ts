@@ -9,7 +9,7 @@ export function purchasePrintSlots(mode: PurchasePrintMode, corner: PurchasePrin
   const row = corner.startsWith('top') ? 'top' : 'bottom'
   const height = row === 'top' && allowLowerHalf ? 280 : 137
   const slot = (column: 'left' | 'right', copy?: 'ORIGINAL' | 'DUPLICATE') => ({
-    column, copy, left: column === 'left' ? 8 : 118, top: row === 'top' ? 8 : 151, width: 84, height,
+    column, copy, left: column === 'left' ? 6 : 110, top: row === 'top' ? 6 : 151, width: 94, height,
   })
   return mode === 'pair' ? [slot('left', 'ORIGINAL'), slot('right', 'DUPLICATE')]
     : [slot(corner.endsWith('left') ? 'left' : 'right')]

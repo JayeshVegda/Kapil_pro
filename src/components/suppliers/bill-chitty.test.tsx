@@ -54,12 +54,13 @@ describe('computeChittyTotals', () => {
 })
 
 describe('BillChitty UI standardization', () => {
-  it('uses a single set of material lines in compact print format without changing totals', () => {
+  it('uses the same seven-column table structure in compact print format without duplicating lines', () => {
     const data = sampleData()
     const html = renderToStaticMarkup(<BillChitty data={data} density="compact-print" />)
     expect(html).toContain('purchase-compact-chitty')
     expect(html).not.toContain('print-chitty')
-    expect(html).not.toContain('<table')
+    expect(html).toContain('<table')
+    expect(html).not.toContain('<ol')
     expect(html).toContain('BILL NET AMOUNT')
     expect(html).toContain('BALANCE DUE')
     expect(html).toContain(data.inNo)
