@@ -34,10 +34,73 @@ export function FilterBar({ search, onSearchChange, from, to, onFromChange, onTo
   </div>
 }
 
-export function TabBar<T extends string>({ options, value, onChange, label = 'View' }: { options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void; label?: string }) {
-  return <div role="tablist" aria-label={label} className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-50 p-1">
-    {options.map((option) => <button key={option.value} type="button" role="tab" aria-selected={value === option.value} onClick={() => onChange(option.value)} className={cn('rounded-md px-3 py-1.5 text-xs font-semibold text-slate-600', value === option.value && 'bg-white text-slate-900 ring-1 ring-slate-200')}>{option.label}</button>)}
-  </div>
+export function TabBar<T extends string>({
+  options,
+  value,
+  onChange,
+  label = 'View',
+  size = 'default',
+  tone = 'card',
+  className,
+}: {
+  options: readonly { value: T; label: string; count?: number }[]
+  value: T | undefined
+  onChange: (value: T) => void
+  label?: string
+  size?: 'default' | 'sm'
+  tone?: 'card' | 'accent'
+  className?: string
+}) {
+  const isSmall = size === 'sm'
+  return (
+    <div
+      role="tablist"
+      aria-label={label}
+      className={cn(
+        'inline-flex flex-wrap items-center rounded-lg border border-border bg-secondary/70',
+        isSmall ? 'gap-0.5 p-0.5' : 'gap-1 p-1',
+        className,
+      )}
+    >
+      {options.map((option) => {
+        const active = value === option.value
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md font-medium whitespace-nowrap transition',
+              isSmall ? 'h-6 px-1.5 text-[11px]' : 'px-3 py-1.5 text-xs font-semibold',
+              active
+                ? tone === 'accent'
+                  ? 'bg-card font-semibold text-accent-foreground ring-1 ring-blue-200 shadow-xs'
+                  : 'bg-card font-semibold text-foreground ring-1 ring-border shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <span>{option.label}</span>
+            {option.count !== undefined && (
+              <span
+                className={cn(
+                  'font-mono text-[11px] tabular-nums',
+                  active
+                    ? tone === 'accent'
+                      ? 'font-bold text-accent-foreground'
+                      : 'font-bold text-foreground'
+                    : 'text-muted-foreground/80',
+                )}
+              >
+                {option.count}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 export { TabBar as SegmentedToggle }
 

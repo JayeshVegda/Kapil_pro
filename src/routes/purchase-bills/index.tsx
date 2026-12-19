@@ -20,6 +20,11 @@ import { buildPurchaseBillPresentation } from '@/components/suppliers/purchase-b
 import { ManageBardanModal, CancelBillModal, AttachPaymentModal } from '@/components/suppliers/bill-modals'
 import { PurchaseBillEditDialog } from '@/components/suppliers/purchase-bill-editor'
 import { itemsSummary } from '@/components/suppliers/purchase-bills-table'
+import { SegmentedToggle, TabBar } from '@/components/ui/business-kit'
+import { buttonClass } from '@/components/ui/form-control-classes'
+import { Input } from '@/components/ui/input'
+import { Panel } from '@/components/ui/panel'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { listPurchaseItems, type EnrichedPurchaseBill } from '@/data/suppliers'
 import { purchaseBillQueryOptions, purchaseBillsQueryOptions, supplierContextQueryOptions, supplierPaymentsQueryOptions } from '@/data/purchase-queries'
 import { computeDaysSince } from '@/domain/supplier-purchases'
@@ -254,43 +259,36 @@ function PurchaseBillsPage() {
   }, [filteredBills])
 
   const isPaymentsView = routeSearch.view === 'payments'
+  const moreTabValue = tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''
 
   const renderViewSwitch = () => (
-    <div className="inline-flex shrink-0 rounded-md border border-border bg-secondary p-0.5 text-[11px]" role="group" aria-label="View switch">
-      {(['bills', 'payments'] as const).map((view) => {
-        const active = isPaymentsView === (view === 'payments')
-        return (
-          <button
-            key={view}
-            type="button"
-            onClick={() => updateUrlFilter({ view: view === 'bills' ? undefined : view })}
-            className={`rounded px-2.5 py-0.5 font-medium transition ${
-              active
-                ? 'bg-card font-semibold text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {view === 'bills' ? 'Bills' : 'Payments'}
-          </button>
-        )
-      })}
-    </div>
+    <SegmentedToggle<'bills' | 'payments'>
+      label="View switch"
+      size="sm"
+      value={isPaymentsView ? 'payments' : 'bills'}
+      onChange={(next) => updateUrlFilter({ view: next === 'bills' ? undefined : next })}
+      options={[
+        { value: 'bills', label: 'Bills' },
+        { value: 'payments', label: 'Payments' },
+      ]}
+      className="h-8 shrink-0"
+    />
   )
 
   return (
     <div className="w-full px-3 pb-10 pt-3 sm:px-4 lg:px-6">
       {isPaymentsView ? (
-        <section className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
-          {/* Line 1: Single Search Box + View Switch + New Payment */}
+        <Panel className="p-3.5">
+          {/* Line 1: Canonical Search Input + SegmentedToggle + Primary Button */}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <label className="relative min-w-[220px] flex-1 max-w-md">
               <Search
-                size={13}
+                size={14}
                 className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
-              <input
+              <Input
                 type="search"
-                className="h-8 w-full rounded-md border border-border bg-card pl-7 pr-2.5 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                className="h-8 pl-8 text-xs"
                 value={query}
                 onChange={(e) => updateUrlFilter({ q: e.target.value, payq: undefined })}
                 placeholder="Search supplier, kind, pool, payee, ref…"
@@ -299,7 +297,7 @@ function PurchaseBillsPage() {
             </label>
             <div className="ml-auto flex items-center gap-2">
               {renderViewSwitch()}
-              <Link to="/new-supplier-payment" className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white">
+              <Link to="/new-supplier-payment" className={`${buttonClass('primary')} h-8 px-3 text-xs`}>
                 New payment
               </Link>
             </div>
@@ -342,22 +340,22 @@ function PurchaseBillsPage() {
               <LogsPager {...paymentsPager} />
             </div>
           )}
-        </section>
+        </Panel>
       ) : (
       <>
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* ================= LEFT COLUMN: BILL LIST (End-to-End full glance height) ================= */}
-        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm xl:col-span-5 flex flex-col xl:h-[calc(100vh-6.5rem)]">
-          {/* Line 1: Single Search Box + Filter/View Box */}
+        <Panel className="xl:col-span-5 flex flex-col p-3.5 xl:h-[calc(100vh-6.5rem)]">
+          {/* Line 1: Single Canonical Search Box + View Switch */}
           <div className="mb-2 flex items-center gap-2">
             <label className="relative min-w-0 flex-1">
               <Search
-                size={13}
+                size={14}
                 className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
-              <input
+              <Input
                 type="search"
-                className="h-8 w-full rounded-md border border-border bg-card pl-7 pr-2.5 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
+                className="h-8 pl-8 text-xs"
                 value={query}
                 onChange={(e) => updateUrlFilter({ q: e.target.value })}
                 placeholder="Search bill #, supplier, item…"
@@ -367,78 +365,59 @@ function PurchaseBillsPage() {
             {renderViewSwitch()}
           </div>
 
-          {/* Line 2: Status Tabs + More + Pool Radio Buttons (all in same line) */}
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border pb-1.5 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {(
-                [
-                  ['remaining', 'Remaining'],
-                  ['open', 'Open'],
-                  ['partial', 'Partial'],
-                  ['nil', 'Done'],
-                ] as Array<[TabKey, string]>
-              ).map(([key, label]) => {
-                const active = tab === key
-                const count = tabCounts[key]
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => updateUrlFilter({ tab: key === 'remaining' ? undefined : key })}
-                    className={`-mb-[7px] inline-flex items-baseline gap-1 border-b-2 pb-1.5 transition ${
-                      active
-                        ? 'border-accent-foreground font-semibold text-accent-foreground'
-                        : 'border-transparent font-medium text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    <span>{label}</span>
-                    <span className={`font-mono text-[10px] tabular-nums ${active ? 'font-bold text-accent-foreground' : 'text-muted-foreground/80'}`}>
-                      {count}
-                    </span>
-                  </button>
-                )
-              })}
-              <select
-                aria-label="More bill filters"
-                value={tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''}
-                onChange={(event) => updateUrlFilter({ tab: event.target.value ? (event.target.value as TabKey) : undefined })}
-                className={`h-5 bg-transparent pr-1 text-[11px] outline-none transition cursor-pointer ${
-                  tab === 'all' || tab === 'bardan' || tab === 'cancelled'
-                    ? 'font-semibold text-accent-foreground'
-                    : 'font-medium text-muted-foreground hover:text-foreground'
-                }`}
+          {/* Line 2: Status TabBar + More Select + Pool SegmentedToggle */}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <TabBar<TabKey>
+                label="Bill status"
+                size="sm"
+                tone="accent"
+                value={moreTabValue ? undefined : tab}
+                onChange={(next) => updateUrlFilter({ tab: next === 'remaining' ? undefined : next })}
+                options={[
+                  { value: 'remaining', label: 'Remaining', count: tabCounts.remaining },
+                  { value: 'open', label: 'Open', count: tabCounts.open },
+                  { value: 'partial', label: 'Partial', count: tabCounts.partial },
+                  { value: 'nil', label: 'Done', count: tabCounts.nil },
+                ]}
+              />
+
+              <Select
+                value={moreTabValue}
+                onValueChange={(value) => updateUrlFilter({ tab: value ? (value as TabKey) : undefined })}
               >
-                <option value="">More</option>
-                <option value="all">All ({tabCounts.all})</option>
-                <option value="bardan">Bardan ({tabCounts.bardan})</option>
-                <option value="cancelled">Cancelled ({tabCounts.cancelled})</option>
-              </select>
+                <SelectTrigger
+                  size="sm"
+                  aria-label="More bill filters"
+                  className={`!h-7 w-auto gap-1 px-2 text-[11px] font-medium ${
+                    moreTabValue
+                      ? 'border-blue-200 bg-accent font-semibold text-accent-foreground'
+                      : 'border-border bg-card text-muted-foreground'
+                  }`}
+                >
+                  <SelectValue placeholder="More" />
+                </SelectTrigger>
+                <SelectContent position="popper" align="start">
+                  <SelectItem value="all" className="text-xs">All ({tabCounts.all})</SelectItem>
+                  <SelectItem value="bardan" className="text-xs">Bardan ({tabCounts.bardan})</SelectItem>
+                  <SelectItem value="cancelled" className="text-xs">Cancelled ({tabCounts.cancelled})</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5" role="radiogroup" aria-label="Bill pool filter">
-              {(['all', 'kacha', 'gst'] as PoolFilter[]).map((pf) => {
-                const checked = poolFilter === pf
-                const label = pf === 'all' ? 'All' : pf === 'kacha' ? 'Kacha' : 'GST'
-                return (
-                  <label
-                    key={pf}
-                    className={`inline-flex cursor-pointer items-center gap-1 select-none ${
-                      checked ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="purchase-bill-pool"
-                      value={pf}
-                      checked={checked}
-                      onChange={() => updateUrlFilter({ pool: pf })}
-                      className="h-3 w-3 accent-blue-700 cursor-pointer"
-                    />
-                    <span>{label}</span>
-                  </label>
-                )
-              })}
-            </div>
+            <SegmentedToggle<PoolFilter>
+              label="Bill pool filter"
+              size="sm"
+              tone="accent"
+              value={poolFilter}
+              onChange={(pf) => updateUrlFilter({ pool: pf })}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'kacha', label: 'Kacha' },
+                { value: 'gst', label: 'GST' },
+              ]}
+              className="shrink-0"
+            />
           </div>
 
           {/* Table of Bills */}
@@ -566,7 +545,7 @@ function PurchaseBillsPage() {
               </span>
             )}
           </div>
-        </div>
+        </Panel>
 
         {/* ================= RIGHT COLUMN: INTELLIGENCE & CHITTY PREVIEW ================= */}
         <div
