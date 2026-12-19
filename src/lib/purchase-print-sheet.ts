@@ -13,12 +13,15 @@ export const PURCHASE_SHEET_STYLES = `
   .purchase-compact-chitty > div, .purchase-compact-chitty > p { margin-top:1mm; }
   .purchase-compact-chitty ol > li { padding-top:.85mm; padding-bottom:.85mm; }
   .purchase-compact-chitty ol > li > div + div { margin-top:0; column-gap:1.5mm; }
-  .purchase-compact-chitty [data-chitty-part=net] { margin-top:1mm; padding:.9mm 0; background:none; }
+  .purchase-compact-chitty [data-chitty-part=net] { margin-top:0; padding:.8mm 1.2mm; background:none; }
   .purchase-compact-chitty [data-chitty-part=net] > div { padding:0; }
-  .purchase-compact-chitty [data-chitty-part=net] strong { font-size:13px; line-height:1.2; }
-  .purchase-compact-chitty [data-chitty-part=breakdown] { margin-top:1mm; padding:.75mm 1mm; background:none; border-color:#e2e8f0; border-radius:2px; line-height:1.25; }
-  .purchase-compact-chitty [data-chitty-part=breakdown] h2 { font-size:10px; letter-spacing:.035em; }
-  .purchase-compact-chitty [data-chitty-part=due] { margin-top:1.4mm; padding-top:1mm; border-top-width:1px; }
+  .purchase-compact-chitty [data-chitty-part=net] strong { font-size:12px; line-height:1.2; }
+  .purchase-compact-chitty [data-chitty-part=credit-amount] { font-size:13px; line-height:1.2; }
+  .purchase-compact-chitty [data-chitty-part=credit-total] { font-size:14px; line-height:1.2; }
+  .purchase-compact-chitty [data-chitty-part=credit-summary] { font-size:13px; line-height:1.2; }
+  .purchase-compact-chitty [data-chitty-part=breakdown] { margin-top:1mm; padding:0; background:none; border-color:#cbd5e1; border-radius:2px; line-height:1.25; }
+  .purchase-compact-chitty [data-chitty-part=breakdown] h2 { font-size:10px; letter-spacing:.035em; padding:.6mm 1.2mm; }
+  .purchase-compact-chitty [data-chitty-part=due] { margin-top:0; padding:1.2mm 1.5mm; }
   .purchase-compact-chitty [data-chitty-part=due] strong { font-size:15px; line-height:1.15; }
 `
 

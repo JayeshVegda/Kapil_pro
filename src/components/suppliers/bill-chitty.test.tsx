@@ -133,12 +133,13 @@ describe('BillChitty UI standardization', () => {
     expect(html).toContain('Opening Advance')
   })
 
-  it('renders top left Kapil Product and Jamnagar, top right Bill No and Date without status stamp', () => {
+  it('omits Kapil Products and Jamnagar header and renders compact Bill No, Supplier and Date without status stamp', () => {
     const html = renderToStaticMarkup(<BillChitty data={sampleData()} />)
-    expect(html).toContain('KAPIL PRODUCTS')
-    expect(html).toContain('Jamnagar')
+    expect(html).not.toContain('KAPIL PRODUCTS')
+    expect(html).not.toContain('Jamnagar')
     expect(html).toContain('Bill No:')
     expect(html).toContain('IN-101')
+    expect(html).toContain('Shakti Metals')
     expect(html).toContain('Date:')
     // No status stamp in chitty
     expect(html).not.toContain('uppercase tracking-wider border-amber-300')
@@ -186,11 +187,15 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('Items Gross Subtotal')
   })
 
-  it('renders dated payments as deductions', () => {
+  it('renders dated payments as prominent credits with Cr. Total when multiple payments exist', () => {
     const html = renderToStaticMarkup(<BillChitty data={sampleData()} />)
-    expect(html).toContain('>PAYMENT<')
+    expect(html).toContain('PAYMENT · LESS CR. AMOUNT')
     expect(html).toContain('Paid on 03-11-2026 (cash)')
     expect(html).toContain('−₹15,000.00')
+    expect(html).toContain('data-chitty-part="credit-amount"')
+    expect(html).toContain('data-chitty-part="credit-total"')
+    expect(html).toContain('Cr. Total')
+    expect(html).toContain('−₹19,000.00')
   })
 
   it('renders paid in full for an exact payment and advance for an overpayment', () => {

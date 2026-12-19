@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import { StickyNote } from 'lucide-react'
 import { computeBillNet } from '@/domain/supplier-purchases'
-import { FIRM_CITY, FIRM_NAME } from '@/config/firm'
 import { formatFullDate } from '@/lib/date'
 import { purchaseReceiptBagCount } from '@/domain/purchase-receipt-memos'
 import { formatPaiseInr } from '@/lib/inr-format'
@@ -210,22 +209,27 @@ export function BillChitty({
 
   return (
     <article aria-label="Purchase bill" className={`${supplier ? compactPrint ? 'purchase-compact-chitty' : 'print-chitty' : 'print:hidden'} @container mx-auto w-full border border-slate-200 bg-white text-xs text-slate-800 ${compactPrint ? 'rounded-md p-2' : density === 'dialog' ? 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-5' : 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-6'}`}>
-      <header className="border-b-2 border-slate-900 pb-3">
-        <div className="flex flex-wrap items-start justify-between gap-x-5 gap-y-2">
-          <div>
-            <p data-chitty-part="firm" className={`text-lg font-black tracking-tight ${isGst ? 'text-rose-600' : 'text-slate-900'}`}>{FIRM_NAME}</p>
-            <p className="text-xs font-medium text-slate-600">{FIRM_CITY}</p>
+      <header className={`border-b-2 pb-2.5 ${isGst ? 'border-rose-600' : 'border-slate-900'}`}>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5" data-chitty-part="supplier">
+            <span className={`font-mono text-xs font-bold ${isGst ? 'text-rose-600' : 'text-slate-900'}`}>
+              Bill No: {data.inNo || '—'}
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className={`min-w-0 break-words text-sm font-black tracking-tight ${supplier ? 'text-slate-950' : 'text-rose-700'}`}>
+              {supplier || 'Supplier not selected'}
+            </span>
           </div>
-          <div className="tabular-nums sm:text-right">
-            <p className={`font-semibold ${isGst ? 'text-rose-600' : 'text-slate-900'}`}>Bill No: {data.inNo || '—'}</p>
-            <p className="mt-0.5 text-slate-600">Date: {data.date ? formatFullDate(data.date) : '—'}</p>
+          <div className="flex shrink-0 items-center gap-2 tabular-nums">
+            <p className="text-xs font-semibold text-slate-600">Date: {data.date ? formatFullDate(data.date) : '—'}</p>
+            {isGst && (
+              <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                GST
+              </span>
+            )}
           </div>
         </div>
-        <div data-chitty-part="supplier" className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className="font-semibold tracking-wide text-slate-600">SUPPLIER</span>
-          <span className={`min-w-0 break-words text-sm font-bold ${supplier ? 'text-slate-950' : 'text-rose-700'}`}>{supplier || 'Supplier not selected'}</span>
-        </div>
-        {details.some(([, value]) => value) && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
+        {details.some(([, value]) => value) && <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-600">
           {details.map(([label, value]) => value && <div key={label} className="min-w-0"><dt className="inline font-semibold">{label} </dt><dd className="inline break-words">{value}</dd></div>)}
         </dl>}
         {data.cancelled && <p className="mt-1 font-bold text-rose-700">VOID</p>}
@@ -233,7 +237,7 @@ export function BillChitty({
 
       {!compactPrint && <div className={`mt-2 hidden print:block ${showBardanColumns ? '@lg:block' : '@sm:block'}`}>
         <table className="w-full border-collapse text-left tabular-nums">
-          <thead className="border-b border-border bg-muted text-muted-foreground">
+          <thead className="border-b border-slate-300 bg-slate-100 text-[11px] uppercase tracking-wider text-slate-600">
             <tr>
               <th scope="col" className="rounded-tl-md py-2 pl-2 pr-1">Item</th>
               <th scope="col" className="px-1 py-2 text-right">Total Wt</th>
@@ -254,10 +258,10 @@ export function BillChitty({
                 {showBardanColumns && <>
                   <td className="px-1 py-2 text-right">{line.bags || '—'}</td>
                   <td className="whitespace-nowrap px-1 py-2 text-right">{line.lessG ? formatLineWeight(line.lessG) : '—'}</td>
-                  <td className="whitespace-nowrap px-1 py-2 text-right font-semibold">{formatLineWeight(line.grossG)}</td>
+                  <td className="whitespace-nowrap px-1 py-2 text-right"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold text-slate-900 print:[print-color-adjust:exact]">{formatLineWeight(line.grossG)}</span></td>
                 </>}
                 <td className="whitespace-nowrap px-1 py-2 text-right">{formatChittyRate(line.rateMilli)}</td>
-                <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right font-semibold">{formatPaiseInr(line.netPaise)}</td>
+                <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold text-slate-950 print:[print-color-adjust:exact]">{formatPaiseInr(line.netPaise)}</span></td>
               </tr>
             ))}
             {unassignedCredit !== 0 && <tr><th colSpan={showBardanColumns ? 6 : 3} scope="row" className="py-1">Unassigned Bardan deduction</th><td className="pr-2 text-right">{signedMoney(-unassignedCredit)}</td></tr>}
@@ -275,13 +279,13 @@ export function BillChitty({
         <ol className="divide-y divide-slate-100">
           {lines.map((line, index) => (
             <li key={line.id || index} className="py-2">
-              <div className="flex justify-between gap-2 font-semibold"><span className="min-w-0 break-words">{line.itemName}</span><span className="shrink-0 tabular-nums">{formatPaiseInr(line.netPaise)}</span></div>
+              <div className="flex justify-between gap-2 font-semibold"><span className="min-w-0 break-words">{line.itemName}</span><span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 font-mono font-bold tabular-nums text-slate-950 print:[print-color-adjust:exact]">{formatPaiseInr(line.netPaise)}</span></div>
               <dl className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-slate-600">
                 <div><dt className="inline">Total Wt </dt><dd className="inline whitespace-nowrap">{formatLineWeight(line.weightG)}</dd></div>
                 {showBardanColumns && <>
                   <div><dt className="inline">Bardan </dt><dd className="inline whitespace-nowrap">{line.bags || '—'}</dd></div>
                   <div><dt className="inline">B Less </dt><dd className="inline whitespace-nowrap">{line.lessG ? formatLineWeight(line.lessG) : '—'}</dd></div>
-                  <div><dt className="inline">Chargeable Wt </dt><dd className="inline whitespace-nowrap">{formatLineWeight(line.grossG)}</dd></div>
+                  <div><dt className="inline">Chargeable Wt </dt><dd className="inline whitespace-nowrap font-bold text-slate-900">{formatLineWeight(line.grossG)}</dd></div>
                 </>}
                 <div><dt className="inline">Rate </dt><dd className="inline whitespace-nowrap">{formatChittyRate(line.rateMilli)}</dd></div>
               </dl>
@@ -292,13 +296,6 @@ export function BillChitty({
           {gstRateLabel && <li className="flex justify-end gap-4 py-2 font-semibold tabular-nums"><span>{gstRateLabel}</span><span className="whitespace-nowrap">{gstAmount}</span></li>}
         </ol>
       </div>
-
-      <section data-chitty-part="net" className="mt-2 border-y border-slate-300 bg-slate-50 py-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-2">
-          <h2 className="text-xs font-bold tracking-wide text-slate-950">BILL NET AMOUNT</h2>
-          <strong className="text-lg font-black tabular-nums text-slate-950">{formatPaiseInr(totals.netPaise)}</strong>
-        </div>
-      </section>
 
       {adjustments.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
         <h2 className="font-bold">ADJUSTMENTS</h2>
@@ -313,25 +310,77 @@ export function BillChitty({
 
       {totals.rcmLiabilityPaise > 0 && <p className="mt-2 text-slate-600">RCM liability ({data.gstRateBp / 100}%) · {signedMoney(totals.rcmLiabilityPaise)} · outside bill net</p>}
 
-      {paidRows.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
-        <h2 className="font-bold">PAYMENT</h2>
-        <dl>{paidRows.map((row, index) => {
-          const label = row.creditLabel || (row.date ? `Paid on ${formatFullDate(row.date)}` : row.reference || 'Credit applied')
-          return <div key={index} className="flex justify-between gap-2 py-0.5">
-            <dt className="min-w-0 break-words">{row.hasNote && <StickyNote size={13} className="mr-1 inline-block align-text-bottom text-rose-700" role="img" aria-label="Payment note recorded" />}{label}{row.mode ? ` (${row.mode})` : ''}</dt>
-            <dd className="shrink-0 font-semibold tabular-nums text-rose-700">{signedMoney(-row.amountPaise)}</dd>
-          </div>
-        })}</dl>
-      </section>}
+      {/* Side-by-side Payment / Credit box + Totals / Balance Due box (inspired by compact slip layout) */}
+      <div className={`mt-2.5 grid gap-2.5 ${compactPrint ? 'grid-cols-1' : paidRows.length > 0 ? 'grid-cols-1 @md:grid-cols-12 print:grid-cols-12' : 'grid-cols-1'}`}>
+        {paidRows.length > 0 && (
+          <section data-chitty-part="breakdown" className={`rounded-md border border-slate-300 bg-white overflow-hidden print:[print-color-adjust:exact] ${compactPrint ? '' : '@md:col-span-7 print:col-span-7'}`}>
+            <h2 className="border-b border-slate-300 bg-slate-200/80 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-800 print:[print-color-adjust:exact]">
+              PAYMENT · LESS CR. AMOUNT
+            </h2>
+            <dl className="divide-y divide-slate-100">
+              {paidRows.map((row, index) => {
+                const label = row.creditLabel || (row.date ? `Paid on ${formatFullDate(row.date)}` : row.reference || 'Credit applied')
+                return (
+                  <div key={index} className="flex items-baseline justify-between gap-2 px-2.5 py-1.5">
+                    <dt className="min-w-0 break-words text-[11px] text-slate-700">
+                      {row.hasNote && <StickyNote size={12} className="mr-1 inline-block align-text-bottom text-rose-700" role="img" aria-label="Payment note recorded" />}
+                      {label}{row.mode ? ` (${row.mode})` : ''}
+                    </dt>
+                    <dd data-chitty-part="credit-amount" className="shrink-0 font-mono text-sm font-extrabold tabular-nums text-slate-950">
+                      {signedMoney(-row.amountPaise)}
+                    </dd>
+                  </div>
+                )
+              })}
+              {paidRows.length > 1 && (
+                <div className="flex items-baseline justify-between gap-2 border-t border-slate-300 bg-slate-50 px-2.5 py-1.5 print:[print-color-adjust:exact]">
+                  <dt className="text-[11px] font-bold uppercase tracking-wide text-slate-700">Cr. Total</dt>
+                  <dd data-chitty-part="credit-total" className="shrink-0 font-mono text-base font-black tabular-nums text-slate-950">
+                    {signedMoney(-totals.paidPaise)}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        )}
 
-      <section data-chitty-part="due" className="mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t-2 border-slate-900 pt-2.5">
-        <h2 className="font-bold tracking-wide text-slate-950">{totals.duePaise === 0 && totals.advancePaise > 0 ? 'ADVANCE' : 'BALANCE DUE'}</h2>
-        {totals.status === 'cancelled' ? <strong className="text-slate-700">VOID</strong>
-          : totals.duePaise > 0 ? <strong className="text-xl font-black tabular-nums text-rose-700">{formatPaiseInr(totals.duePaise)}</strong>
-          : totals.advancePaise > 0 ? <strong className="text-xl font-black tabular-nums text-emerald-700">{formatPaiseInr(totals.advancePaise)}</strong>
-          : !supplier || !data.lines.length ? <strong className="text-slate-600">—</strong>
-          : <strong className="text-base font-black text-emerald-700 whitespace-nowrap">PAID IN FULL</strong>}
-      </section>
+        <div className={`flex flex-col justify-between overflow-hidden rounded-md border border-slate-300 bg-white ${compactPrint ? '' : paidRows.length > 0 ? '@md:col-span-5 print:col-span-5' : ''}`}>
+          <section data-chitty-part="net" className="divide-y divide-slate-200 px-2.5 py-1.5">
+            <div className="flex items-baseline justify-between gap-2 py-1">
+              <h2 className="text-[11px] font-bold tracking-wide text-slate-700">BILL NET AMOUNT</h2>
+              <strong className="font-mono text-sm font-bold tabular-nums text-slate-900">{formatPaiseInr(totals.netPaise)}</strong>
+            </div>
+            {paidRows.length > 0 && (
+              <div className="flex items-baseline justify-between gap-2 py-1">
+                <span className="text-[11px] font-semibold text-slate-600">Less Cr.</span>
+                <strong data-chitty-part="credit-summary" className="font-mono text-sm font-extrabold tabular-nums text-rose-700">
+                  {signedMoney(-totals.paidPaise)}
+                </strong>
+              </div>
+            )}
+          </section>
+
+          <section
+            data-chitty-part="due"
+            className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-2.5 py-2 print:[print-color-adjust:exact] ${
+              totals.status === 'cancelled'
+                ? 'bg-slate-200 text-slate-700'
+                : totals.duePaise > 0
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-emerald-700 text-white'
+            }`}
+          >
+            <h2 className="text-[11px] font-bold tracking-wider uppercase opacity-90">
+              {totals.duePaise === 0 && totals.advancePaise > 0 ? 'ADVANCE' : 'BALANCE DUE'}
+            </h2>
+            {totals.status === 'cancelled' ? <strong className="font-mono text-base font-black">VOID</strong>
+              : totals.duePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums">{formatPaiseInr(totals.duePaise)}</strong>
+              : totals.advancePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums">{formatPaiseInr(totals.advancePaise)}</strong>
+              : !supplier || !data.lines.length ? <strong className="text-slate-200">—</strong>
+              : <strong className="text-sm font-black whitespace-nowrap tracking-wide">PAID IN FULL</strong>}
+          </section>
+        </div>
+      </div>
 
     </article>
   )
