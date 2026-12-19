@@ -154,7 +154,7 @@ describe('BillChitty UI standardization', () => {
     data.lines[0].bardanText = '3 bags'
     const html = renderToStaticMarkup(<BillChitty data={data} />)
     expect(html).toContain('>Item<')
-    expect(html).toMatch(/>Item<.*>Total Wt<.*>Bardan<.*>B Less<.*>Chargeable Wt<.*>Rate<.*>Amount</)
+    expect(html).toMatch(/>Item<.*>Total Wt<.*>Bardan<.*>B Less<.*>Net Wt<.*>Rate<.*>Amount</)
     expect(html).toContain('>Amount<')
   })
 
@@ -171,7 +171,7 @@ describe('BillChitty UI standardization', () => {
     const data = { ...sampleData(), bardan: [] }
     const html = renderToStaticMarkup(<BillChitty data={data} density={density} />)
     expect(html).toContain('Total Wt')
-    expect(html).not.toMatch(/>Bardan[< ]|B Less|Chargeable Wt/)
+    expect(html).not.toMatch(/>Bardan[< ]|B Less|Net Wt/)
   })
 
   it('renders material lines via table on tablet/desktop and a stacked list on phones with no horizontal scroll container', () => {

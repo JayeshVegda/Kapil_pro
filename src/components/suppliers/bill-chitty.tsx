@@ -237,7 +237,7 @@ export function BillChitty({
               {showBardanColumns && <>
                 <th scope="col" className="px-1 py-2 text-right">Bardan</th>
                 <th scope="col" aria-label="Bardan weight deducted in kilograms" className="px-1 py-2 text-right">B Less</th>
-                <th scope="col" className="px-1 py-2 text-right">Chargeable Wt</th>
+                <th scope="col" className="px-1 py-2 text-right">Net Wt</th>
               </>}
               <th scope="col" className="px-1 py-2 text-right">Rate</th>
               <th scope="col" className="rounded-tr-md py-2 pl-1 pr-2 text-right">Amount</th>
@@ -278,7 +278,7 @@ export function BillChitty({
                 {showBardanColumns && <>
                   <div><dt className="inline">Bardan </dt><dd className="inline whitespace-nowrap">{line.bags || '—'}</dd></div>
                   <div><dt className="inline">B Less </dt><dd className="inline whitespace-nowrap">{line.lessG ? formatLineWeight(line.lessG) : '—'}</dd></div>
-                  <div><dt className="inline">Chargeable Wt </dt><dd className="inline whitespace-nowrap font-semibold text-foreground">{formatLineWeight(line.grossG)}</dd></div>
+                  <div><dt className="inline">Net Wt </dt><dd className="inline whitespace-nowrap font-semibold text-foreground">{formatLineWeight(line.grossG)}</dd></div>
                 </>}
                 <div><dt className="inline">Rate </dt><dd className="inline whitespace-nowrap">{formatChittyRate(line.rateMilli)}</dd></div>
               </dl>
