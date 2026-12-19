@@ -385,80 +385,80 @@ function PurchaseBillsPage() {
       </section> : <>
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* ================= LEFT COLUMN: BILL LIST (End-to-End full glance height) ================= */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm xl:col-span-5 flex flex-col xl:h-[calc(100vh-6.5rem)]">
+        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm xl:col-span-5 flex flex-col xl:h-[calc(100vh-6.5rem)]">
           {/* Minimal Header: Title + Search */}
           <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <h3 className="text-sm font-semibold text-slate-900">Bills</h3>
-              <span className="font-mono text-xs font-medium text-slate-400">{filteredBills.length}</span>
-            </div>
+            <h3 className="text-sm font-semibold text-foreground">
+              Bills
+              <span className="ml-1.5 rounded-full bg-secondary px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
+                {filteredBills.length}
+              </span>
+            </h3>
 
             <label className="relative w-44 max-w-full">
               <Search
-                size={12}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                size={13}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
               <input
                 type="search"
-                className="h-7 w-full rounded-md border border-slate-200 bg-slate-50/70 pl-7 pr-2 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:bg-white"
+                className="h-7 w-full rounded-md border border-border bg-card pl-7 pr-2 text-xs text-foreground outline-none transition placeholder:text-muted-foreground focus:border-slate-500 focus:ring-1 focus:ring-slate-400/30"
                 value={query}
                 onChange={(e) => updateUrlFilter({ q: e.target.value })}
-                placeholder="Search…"
+                placeholder="Search bills…"
                 aria-label="Filter bills"
               />
             </label>
           </div>
 
-          {/* Minimal Status Segmented Row: Remaining / Open / Partial / Done + More */}
-          <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <div className="flex items-center gap-1 overflow-x-auto text-[11px]">
-              {(
-                [
-                  ['remaining', 'Remaining'],
-                  ['open', 'Open'],
-                  ['partial', 'Partial'],
-                  ['nil', 'Done'],
-                ] as Array<[TabKey, string]>
-              ).map(([key, label]) => {
-                const active = tab === key
-                const count = tabCounts[key]
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => updateUrlFilter({ tab: key === 'remaining' ? undefined : key })}
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 transition ${
-                      active
-                        ? 'bg-slate-900 font-semibold text-white'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>{label}</span>
-                    <span className={`font-mono text-[11px] tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>
-                      {count}
-                    </span>
-                  </button>
-                )
-              })}
-              <select
-                aria-label="More bill filters"
-                value={tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''}
-                onChange={(event) => updateUrlFilter({ tab: event.target.value ? (event.target.value as TabKey) : undefined })}
-                className={`h-6 shrink-0 rounded-md border bg-transparent px-1.5 text-[11px] outline-none transition ${
-                  tab === 'all' || tab === 'bardan' || tab === 'cancelled'
-                    ? 'border-slate-900 bg-slate-900 font-semibold text-white'
-                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                <option value="" className="text-slate-900 bg-white">More</option>
-                <option value="all" className="text-slate-900 bg-white">All ({tabCounts.all})</option>
-                <option value="bardan" className="text-slate-900 bg-white">Bardan ({tabCounts.bardan})</option>
-                <option value="cancelled" className="text-slate-900 bg-white">Cancelled ({tabCounts.cancelled})</option>
-              </select>
-            </div>
+          {/* Status Tabs (theme-token blue selection highlight) */}
+          <div className="mb-2 flex flex-wrap items-center gap-1 text-[11px]">
+            {(
+              [
+                ['remaining', 'Remaining'],
+                ['open', 'Open'],
+                ['partial', 'Partial'],
+                ['nil', 'Done'],
+              ] as Array<[TabKey, string]>
+            ).map(([key, label]) => {
+              const active = tab === key
+              const count = tabCounts[key]
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => updateUrlFilter({ tab: key === 'remaining' ? undefined : key })}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition ${
+                    active
+                      ? 'border-blue-200 bg-accent font-semibold text-accent-foreground'
+                      : 'border-transparent bg-secondary text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className={`font-mono text-[11px] tabular-nums ${active ? 'font-bold text-accent-foreground' : 'text-muted-foreground/80'}`}>
+                    {count}
+                  </span>
+                </button>
+              )
+            })}
+            <select
+              aria-label="More bill filters"
+              value={tab === 'all' || tab === 'bardan' || tab === 'cancelled' ? tab : ''}
+              onChange={(event) => updateUrlFilter({ tab: event.target.value ? (event.target.value as TabKey) : undefined })}
+              className={`ml-auto h-6 rounded-md border px-1.5 text-[11px] outline-none transition ${
+                tab === 'all' || tab === 'bardan' || tab === 'cancelled'
+                  ? 'border-blue-200 bg-accent font-semibold text-accent-foreground'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <option value="">More</option>
+              <option value="all">All ({tabCounts.all})</option>
+              <option value="bardan">Bardan ({tabCounts.bardan})</option>
+              <option value="cancelled">Cancelled ({tabCounts.cancelled})</option>
+            </select>
           </div>
 
-          {/* Subtle Secondary Filters: Supplier + Pool */}
+          {/* Supplier & Pool */}
           <div className="mb-2 flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
               <SearchableCombobox
@@ -466,10 +466,10 @@ function PurchaseBillsPage() {
                 value={supplierFilter ?? ''}
                 onChange={(val) => updateUrlFilter({ supplier: val || undefined })}
                 placeholder="All suppliers"
-                inputClassName="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-800 outline-none focus:border-slate-400"
+                inputClassName="h-7 w-full rounded-md border border-border bg-card px-2 text-[11px] text-foreground outline-none focus:border-slate-500"
               />
             </div>
-            <div className="inline-flex shrink-0 rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+            <div className="inline-flex shrink-0 rounded-md border border-border bg-secondary p-0.5 text-[11px]">
               {(['all', 'kacha', 'gst'] as PoolFilter[]).map((pf) => (
                 <button
                   key={pf}
@@ -477,8 +477,8 @@ function PurchaseBillsPage() {
                   onClick={() => updateUrlFilter({ pool: pf })}
                   className={`rounded px-2 py-0.5 font-medium transition ${
                     poolFilter === pf
-                      ? 'bg-white font-semibold text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
+                      ? 'bg-card font-semibold text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {pf === 'all' ? 'All' : pf === 'kacha' ? 'Kacha' : 'GST'}
@@ -569,31 +569,27 @@ function PurchaseBillsPage() {
                         </td>
 
                         {/* Amount & Due */}
-                        <td className="px-3 py-2 align-top text-right shrink-0 whitespace-nowrap">
-                          <span className="block font-mono text-xs font-bold tabular-nums text-slate-900">
+                        <td className="px-3 py-2 align-top text-right shrink-0">
+                          <span className="block font-mono text-xs font-bold tabular-nums text-foreground">
                             {formatPaiseInr(bill.netPaise)}
                           </span>
                           {bill.cancelled ? (
-                            <span className="block text-[11px] text-slate-400 line-through">
+                            <span className="block text-[11px] text-muted-foreground line-through">
                               Cancelled
                             </span>
                           ) : isPaid ? (
-                            <span className="block font-mono text-[11px] tabular-nums font-bold text-emerald-700">
+                            <span className="block font-mono text-[11px] tabular-nums font-bold text-success">
                               Done
                             </span>
                           ) : (() => {
                             const ageDays = computeDaysSince(bill.date, todayIso)
-                            const ageTone =
-                              ageDays > 14 ? 'text-rose-700 font-bold' : ageDays >= 7 ? 'text-amber-700 font-semibold' : 'text-slate-500'
                             return isPartial ? (
-                              <span className="block font-mono text-[11px] tabular-nums font-bold text-amber-800">
-                                Due {formatPaiseInr(bill.duePaise)}
-                                <span className={`ml-1.5 font-sans font-medium ${ageTone}`}>· {formatAgeLabel(ageDays)}</span>
+                              <span className="block font-mono text-[11px] tabular-nums font-semibold text-warning">
+                                Due: {formatPaiseInr(bill.duePaise)} · <span className="font-sans text-muted-foreground">{formatAgeLabel(ageDays)}</span>
                               </span>
                             ) : (
-                              <span className="block font-mono text-[11px] tabular-nums font-bold text-rose-700">
-                                Unpaid
-                                <span className={`ml-1.5 font-sans font-medium ${ageTone}`}>· {formatAgeLabel(ageDays)}</span>
+                              <span className="block font-mono text-[11px] tabular-nums font-semibold text-due">
+                                Unpaid · <span className="font-sans text-muted-foreground">{formatAgeLabel(ageDays)}</span>
                               </span>
                             )
                           })()}

@@ -117,7 +117,7 @@ const rateDisplay = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
 const weightDisplay = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 })
 const chittyWeight = new Intl.NumberFormat('en-IN', { useGrouping: false, minimumFractionDigits: 3, maximumFractionDigits: 3 })
 const formatLineWeight = (grams: number) => chittyWeight.format(grams / 1000)
-const breakdownCardClass = 'mt-2 rounded-md border border-slate-300 bg-slate-200/80 px-2.5 py-1.5 text-[11px] leading-snug print:[print-color-adjust:exact]'
+const breakdownCardClass = 'mt-2 rounded-md border border-border bg-secondary/70 px-3 py-2 text-[11px] leading-snug print:[print-color-adjust:exact]'
 export const formatChittyRate = (rateMilli: number) => `₹${rateDisplay.format(rateMilli / 1000)}`
 const signedMoney = (paise: number) => `${paise < 0 ? '−' : '+'}${formatPaiseInr(Math.abs(paise))}`
 
@@ -208,36 +208,29 @@ export function BillChitty({
   const unassignedCredit = totals.bardanCreditPaise - lines.reduce((sum, line) => sum + line.creditPaise, 0)
 
   return (
-    <article aria-label="Purchase bill" className={`${supplier ? compactPrint ? 'purchase-compact-chitty' : 'print-chitty' : 'print:hidden'} @container mx-auto w-full border border-slate-200 bg-white text-xs text-slate-800 ${compactPrint ? 'rounded-md p-2' : density === 'dialog' ? 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-5' : 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-6'}`}>
-      <header className={`border-b-2 pb-2.5 ${isGst ? 'border-rose-600' : 'border-slate-900'}`}>
+    <article aria-label="Purchase bill" className={`${supplier ? compactPrint ? 'purchase-compact-chitty' : 'print-chitty' : 'print:hidden'} @container mx-auto w-full border border-border bg-card text-xs text-foreground ${compactPrint ? 'rounded-md p-2' : density === 'dialog' ? 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-5' : 'max-w-2xl rounded-xl p-4 shadow-sm sm:p-6'}`}>
+      <header className={`border-b-2 pb-3 ${isGst ? 'border-due' : 'border-foreground'}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5" data-chitty-part="supplier">
-            <span className={`font-mono text-xs font-bold ${isGst ? 'text-rose-600' : 'text-slate-900'}`}>
-              Bill No: {data.inNo || '—'}
-            </span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
-            <span className={`min-w-0 break-words text-sm font-black tracking-tight ${supplier ? 'text-slate-950' : 'text-rose-700'}`}>
+          <div data-chitty-part="supplier" className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-[11px] font-semibold tracking-wide text-muted-foreground">SUPPLIER</span>
+            <span className={`min-w-0 break-words text-sm font-bold ${supplier ? 'text-foreground' : 'text-due'}`}>
               {supplier || 'Supplier not selected'}
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2 tabular-nums">
-            <p className="text-xs font-semibold text-slate-600">Date: {data.date ? formatFullDate(data.date) : '—'}</p>
-            {isGst && (
-              <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-rose-700">
-                GST
-              </span>
-            )}
+          <div className="flex shrink-0 items-baseline gap-3 tabular-nums">
+            <p className={`font-mono text-xs font-bold ${isGst ? 'text-due' : 'text-foreground'}`}>Bill No: {data.inNo || '—'}</p>
+            <p className="text-xs text-muted-foreground">Date: {data.date ? formatFullDate(data.date) : '—'}</p>
           </div>
         </div>
-        {details.some(([, value]) => value) && <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-600">
+        {details.some(([, value]) => value) && <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-muted-foreground">
           {details.map(([label, value]) => value && <div key={label} className="min-w-0"><dt className="inline font-semibold">{label} </dt><dd className="inline break-words">{value}</dd></div>)}
         </dl>}
-        {data.cancelled && <p className="mt-1 font-bold text-rose-700">VOID</p>}
+        {data.cancelled && <p className="mt-1 font-bold text-due">VOID</p>}
       </header>
 
       {!compactPrint && <div className={`mt-2 hidden print:block ${showBardanColumns ? '@lg:block' : '@sm:block'}`}>
         <table className="w-full border-collapse text-left tabular-nums">
-          <thead className="border-b border-slate-300 bg-slate-100 text-[11px] uppercase tracking-wider text-slate-600">
+          <thead className="border-b border-border bg-muted text-muted-foreground">
             <tr>
               <th scope="col" className="rounded-tl-md py-2 pl-2 pr-1">Item</th>
               <th scope="col" className="px-1 py-2 text-right">Total Wt</th>
@@ -250,18 +243,18 @@ export function BillChitty({
               <th scope="col" className="rounded-tr-md py-2 pl-1 pr-2 text-right">Amount</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-border/50">
             {lines.map((line, index) => (
               <tr key={line.id || index}>
-                <th scope="row" className="wrap-anywhere py-2 pl-2 pr-1 font-semibold">{line.itemName}{line.settlementLabels.length > 0 && <span className="block text-muted-foreground font-normal">{line.settlementLabels.join(" · ")}</span>}</th>
+                <th scope="row" className="wrap-anywhere py-2 pl-2 pr-1 font-semibold">{line.itemName}{line.settlementLabels.length > 0 && <span className="block font-normal text-muted-foreground">{line.settlementLabels.join(' · ')}</span>}</th>
                 <td className="whitespace-nowrap px-1 py-2 text-right">{formatLineWeight(line.weightG)}</td>
                 {showBardanColumns && <>
                   <td className="px-1 py-2 text-right">{line.bags || '—'}</td>
                   <td className="whitespace-nowrap px-1 py-2 text-right">{line.lessG ? formatLineWeight(line.lessG) : '—'}</td>
-                  <td className="whitespace-nowrap px-1 py-2 text-right"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold text-slate-900 print:[print-color-adjust:exact]">{formatLineWeight(line.grossG)}</span></td>
+                  <td className="whitespace-nowrap px-1 py-2 text-right font-semibold">{formatLineWeight(line.grossG)}</td>
                 </>}
                 <td className="whitespace-nowrap px-1 py-2 text-right">{formatChittyRate(line.rateMilli)}</td>
-                <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold text-slate-950 print:[print-color-adjust:exact]">{formatPaiseInr(line.netPaise)}</span></td>
+                <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right font-semibold">{formatPaiseInr(line.netPaise)}</td>
               </tr>
             ))}
             {unassignedCredit !== 0 && <tr><th colSpan={showBardanColumns ? 6 : 3} scope="row" className="py-1">Unassigned Bardan deduction</th><td className="pr-2 text-right">{signedMoney(-unassignedCredit)}</td></tr>}
@@ -276,20 +269,20 @@ export function BillChitty({
         </table>
       </div>}
       <div className={compactPrint ? 'mt-2' : `mt-2 print:hidden ${showBardanColumns ? '@lg:hidden' : '@sm:hidden'}`}>
-        <ol className="divide-y divide-slate-100">
+        <ol className="divide-y divide-border/50">
           {lines.map((line, index) => (
             <li key={line.id || index} className="py-2">
-              <div className="flex justify-between gap-2 font-semibold"><span className="min-w-0 break-words">{line.itemName}</span><span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 font-mono font-bold tabular-nums text-slate-950 print:[print-color-adjust:exact]">{formatPaiseInr(line.netPaise)}</span></div>
-              <dl className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-slate-600">
+              <div className="flex justify-between gap-2 font-semibold"><span className="min-w-0 break-words">{line.itemName}</span><span className="shrink-0 tabular-nums">{formatPaiseInr(line.netPaise)}</span></div>
+              <dl className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-muted-foreground">
                 <div><dt className="inline">Total Wt </dt><dd className="inline whitespace-nowrap">{formatLineWeight(line.weightG)}</dd></div>
                 {showBardanColumns && <>
                   <div><dt className="inline">Bardan </dt><dd className="inline whitespace-nowrap">{line.bags || '—'}</dd></div>
                   <div><dt className="inline">B Less </dt><dd className="inline whitespace-nowrap">{line.lessG ? formatLineWeight(line.lessG) : '—'}</dd></div>
-                  <div><dt className="inline">Chargeable Wt </dt><dd className="inline whitespace-nowrap font-bold text-slate-900">{formatLineWeight(line.grossG)}</dd></div>
+                  <div><dt className="inline">Chargeable Wt </dt><dd className="inline whitespace-nowrap font-semibold text-foreground">{formatLineWeight(line.grossG)}</dd></div>
                 </>}
                 <div><dt className="inline">Rate </dt><dd className="inline whitespace-nowrap">{formatChittyRate(line.rateMilli)}</dd></div>
               </dl>
-              {line.settlementLabels.length > 0 && <p className="mt-0.5 text-muted-foreground">{line.settlementLabels.join(" · ")}</p>}
+              {line.settlementLabels.length > 0 && <p className="mt-0.5 text-muted-foreground">{line.settlementLabels.join(' · ')}</p>}
             </li>
           ))}
           {unassignedCredit !== 0 && <li className="flex justify-between gap-2 py-1"><span>Unassigned Bardan deduction</span><span>{signedMoney(-unassignedCredit)}</span></li>}
@@ -297,90 +290,67 @@ export function BillChitty({
         </ol>
       </div>
 
+      <section data-chitty-part="net" className="mt-2 border-y border-border bg-secondary/70 py-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-2">
+          <h2 className="text-xs font-bold tracking-wide text-foreground">BILL NET AMOUNT</h2>
+          <strong className="font-mono text-lg font-black tabular-nums text-foreground">{formatPaiseInr(totals.netPaise)}</strong>
+        </div>
+      </section>
+
       {adjustments.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
-        <h2 className="font-bold">ADJUSTMENTS</h2>
-        <dl>
-          {adjustments.map((row, index) => <div key={index} className={`flex justify-between gap-2 py-0.5 ${row.amount < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+        <h2 className="font-bold text-foreground">ADJUSTMENTS</h2>
+        <dl className="mt-0.5">
+          {adjustments.map((row, index) => <div key={index} className={`flex justify-between gap-2 py-0.5 ${row.amount < 0 ? 'text-due' : 'text-success'}`}>
             <dt className="min-w-0 break-words">{row.hasNote && <StickyNote size={13} className="mr-1 inline-block align-text-bottom" aria-hidden="true" />}{row.amount < 0 ? 'Less' : 'Add'}: {row.label}</dt>
-            <dd className="shrink-0 font-semibold tabular-nums">{signedMoney(row.amount)}</dd>
+            <dd className="shrink-0 font-mono font-semibold tabular-nums">{signedMoney(row.amount)}</dd>
           </div>)}
-          {adjustments.length > 1 && <div className="mt-1 flex justify-between gap-2 border-t border-slate-300 pt-1 font-semibold"><dt>Adjustments total</dt><dd className="tabular-nums">{signedMoney(adjustmentsTotal)}</dd></div>}
+          {adjustments.length > 1 && <div className="mt-1 flex justify-between gap-2 border-t border-border pt-1 font-semibold text-foreground"><dt>Adjustments total</dt><dd className="font-mono tabular-nums">{signedMoney(adjustmentsTotal)}</dd></div>}
         </dl>
       </section>}
 
-      {totals.rcmLiabilityPaise > 0 && <p className="mt-2 text-slate-600">RCM liability ({data.gstRateBp / 100}%) · {signedMoney(totals.rcmLiabilityPaise)} · outside bill net</p>}
+      {totals.rcmLiabilityPaise > 0 && <p className="mt-2 text-muted-foreground">RCM liability ({data.gstRateBp / 100}%) · {signedMoney(totals.rcmLiabilityPaise)} · outside bill net</p>}
 
-      {/* Side-by-side Payment / Credit box + Totals / Balance Due box (inspired by compact slip layout) */}
-      <div className={`mt-2.5 grid gap-2.5 ${compactPrint ? 'grid-cols-1' : paidRows.length > 0 ? 'grid-cols-1 @md:grid-cols-12 print:grid-cols-12' : 'grid-cols-1'}`}>
-        {paidRows.length > 0 && (
-          <section data-chitty-part="breakdown" className={`rounded-md border border-slate-300 bg-white overflow-hidden print:[print-color-adjust:exact] ${compactPrint ? '' : '@md:col-span-7 print:col-span-7'}`}>
-            <h2 className="border-b border-slate-300 bg-slate-200/80 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-800 print:[print-color-adjust:exact]">
-              PAYMENT · LESS CR. AMOUNT
-            </h2>
-            <dl className="divide-y divide-slate-100">
-              {paidRows.map((row, index) => {
-                const label = row.creditLabel || (row.date ? `Paid on ${formatFullDate(row.date)}` : row.reference || 'Credit applied')
-                return (
-                  <div key={index} className="flex items-baseline justify-between gap-2 px-2.5 py-1.5">
-                    <dt className="min-w-0 break-words text-[11px] text-slate-700">
-                      {row.hasNote && <StickyNote size={12} className="mr-1 inline-block align-text-bottom text-rose-700" role="img" aria-label="Payment note recorded" />}
-                      {label}{row.mode ? ` (${row.mode})` : ''}
-                    </dt>
-                    <dd data-chitty-part="credit-amount" className="shrink-0 font-mono text-sm font-extrabold tabular-nums text-slate-950">
-                      {signedMoney(-row.amountPaise)}
-                    </dd>
-                  </div>
-                )
-              })}
-              {paidRows.length > 1 && (
-                <div className="flex items-baseline justify-between gap-2 border-t border-slate-300 bg-slate-50 px-2.5 py-1.5 print:[print-color-adjust:exact]">
-                  <dt className="text-[11px] font-bold uppercase tracking-wide text-slate-700">Cr. Total</dt>
-                  <dd data-chitty-part="credit-total" className="shrink-0 font-mono text-base font-black tabular-nums text-slate-950">
-                    {signedMoney(-totals.paidPaise)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-          </section>
-        )}
-
-        <div className={`flex flex-col justify-between overflow-hidden rounded-md border border-slate-300 bg-white ${compactPrint ? '' : paidRows.length > 0 ? '@md:col-span-5 print:col-span-5' : ''}`}>
-          <section data-chitty-part="net" className="divide-y divide-slate-200 px-2.5 py-1.5">
-            <div className="flex items-baseline justify-between gap-2 py-1">
-              <h2 className="text-[11px] font-bold tracking-wide text-slate-700">BILL NET AMOUNT</h2>
-              <strong className="font-mono text-sm font-bold tabular-nums text-slate-900">{formatPaiseInr(totals.netPaise)}</strong>
-            </div>
-            {paidRows.length > 0 && (
-              <div className="flex items-baseline justify-between gap-2 py-1">
-                <span className="text-[11px] font-semibold text-slate-600">Less Cr.</span>
-                <strong data-chitty-part="credit-summary" className="font-mono text-sm font-extrabold tabular-nums text-rose-700">
-                  {signedMoney(-totals.paidPaise)}
-                </strong>
-              </div>
-            )}
-          </section>
-
-          <section
-            data-chitty-part="due"
-            className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-2.5 py-2 print:[print-color-adjust:exact] ${
-              totals.status === 'cancelled'
-                ? 'bg-slate-200 text-slate-700'
-                : totals.duePaise > 0
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-emerald-700 text-white'
-            }`}
-          >
-            <h2 className="text-[11px] font-bold tracking-wider uppercase opacity-90">
-              {totals.duePaise === 0 && totals.advancePaise > 0 ? 'ADVANCE' : 'BALANCE DUE'}
-            </h2>
-            {totals.status === 'cancelled' ? <strong className="font-mono text-base font-black">VOID</strong>
-              : totals.duePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums">{formatPaiseInr(totals.duePaise)}</strong>
-              : totals.advancePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums">{formatPaiseInr(totals.advancePaise)}</strong>
-              : !supplier || !data.lines.length ? <strong className="text-slate-200">—</strong>
-              : <strong className="text-sm font-black whitespace-nowrap tracking-wide">PAID IN FULL</strong>}
-          </section>
+      {paidRows.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 className="font-bold text-foreground">PAYMENT</h2>
+          {paidRows.length > 1 && (
+            <span className="text-[11px] font-medium text-muted-foreground">{paidRows.length} credits</span>
+          )}
         </div>
-      </div>
+        <dl className="mt-1 divide-y divide-border/60">
+          {paidRows.map((row, index) => {
+            const label = row.creditLabel || (row.date ? `Paid on ${formatFullDate(row.date)}` : row.reference || 'Credit applied')
+            return (
+              <div key={index} className="flex items-baseline justify-between gap-3 py-1">
+                <dt className="min-w-0 break-words text-xs text-foreground">
+                  {row.hasNote && <StickyNote size={13} className="mr-1 inline-block align-text-bottom text-due" role="img" aria-label="Payment note recorded" />}
+                  {label}{row.mode ? ` (${row.mode})` : ''}
+                </dt>
+                <dd data-chitty-part="credit-amount" className="shrink-0 font-mono text-base font-extrabold tabular-nums text-due">
+                  {signedMoney(-row.amountPaise)}
+                </dd>
+              </div>
+            )
+          })}
+          {paidRows.length > 1 && (
+            <div className="mt-1 flex items-baseline justify-between gap-3 border-t border-border pt-1.5">
+              <dt className="text-xs font-bold text-foreground">Total Credit</dt>
+              <dd data-chitty-part="credit-total" className="shrink-0 font-mono text-base font-black tabular-nums text-due">
+                {signedMoney(-totals.paidPaise)}
+              </dd>
+            </div>
+          )}
+        </dl>
+      </section>}
+
+      <section data-chitty-part="due" className={`mt-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t-2 pt-2.5 ${isGst ? 'border-due' : 'border-foreground'}`}>
+        <h2 className="font-bold tracking-wide text-foreground">{totals.duePaise === 0 && totals.advancePaise > 0 ? 'ADVANCE' : 'BALANCE DUE'}</h2>
+        {totals.status === 'cancelled' ? <strong className="text-muted-foreground">VOID</strong>
+          : totals.duePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums text-due">{formatPaiseInr(totals.duePaise)}</strong>
+          : totals.advancePaise > 0 ? <strong className="font-mono text-xl font-black tabular-nums text-success">{formatPaiseInr(totals.advancePaise)}</strong>
+          : !supplier || !data.lines.length ? <strong className="text-muted-foreground">—</strong>
+          : <strong className="text-base font-black text-success whitespace-nowrap">PAID IN FULL</strong>}
+      </section>
 
     </article>
   )

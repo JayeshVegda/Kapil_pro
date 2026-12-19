@@ -187,14 +187,14 @@ describe('BillChitty UI standardization', () => {
     expect(html).not.toContain('Items Gross Subtotal')
   })
 
-  it('renders dated payments as prominent credits with Cr. Total when multiple payments exist', () => {
+  it('renders dated payments as prominent credits with Total Credit when multiple payments exist', () => {
     const html = renderToStaticMarkup(<BillChitty data={sampleData()} />)
-    expect(html).toContain('PAYMENT · LESS CR. AMOUNT')
+    expect(html).toContain('>PAYMENT<')
     expect(html).toContain('Paid on 03-11-2026 (cash)')
     expect(html).toContain('−₹15,000.00')
     expect(html).toContain('data-chitty-part="credit-amount"')
     expect(html).toContain('data-chitty-part="credit-total"')
-    expect(html).toContain('Cr. Total')
+    expect(html).toContain('Total Credit')
     expect(html).toContain('−₹19,000.00')
   })
 
@@ -218,7 +218,7 @@ describe('BillChitty UI standardization', () => {
   it('turns Bill No red for GST bills', () => {
     const gstData: BillChittyData = { ...sampleData(), pool: 'gst', taxMode: 'gst' }
     const html = renderToStaticMarkup(<BillChitty data={gstData} />)
-    expect(html).toContain('text-rose-600')
+    expect(html).toContain('text-due')
   })
 
   it('shows charged GST in the item table and narrow preview, not in adjustments', () => {
