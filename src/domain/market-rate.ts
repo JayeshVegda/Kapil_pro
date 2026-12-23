@@ -65,7 +65,8 @@ export function parseBrassB2BBulletins(xmlText: string): ParsedBrassBulletin[] {
   ]
   const parsedItems = items
     .map((item) => {
-      const jamnagarBlock = (item.match(/Jamnagar[\s\S]*?(?:Delhi|Zinc|Copper|MCX|Disclaimer)/i) || [item])[0]
+      const normalizedItem = item.replace(/&nbsp;/gi, ' ')
+      const jamnagarBlock = (normalizedItem.match(/Jamnagar[\s\S]*?(?:Delhi|Zinc|Copper|MCX|Disclaimer)/i) || [normalizedItem])[0]
       let localRate: number | null = null
       for (const pattern of localPatterns) {
         const m = jamnagarBlock.match(pattern)
@@ -74,9 +75,9 @@ export function parseBrassB2BBulletins(xmlText: string): ParsedBrassBulletin[] {
           break
         }
       }
-      const gulfMatch = jamnagarBlock.match(/Honey\s+Gulf\.?[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i)
-      const europeMatch = jamnagarBlock.match(/Honey\s+Europe(?:\/U\.?K\.?)?\.?[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i)
-      const dateMatch = item.match(/Date\s*:\s*(\d{2}\.\d{2}\.\d{4})/i)
+      const gulfMatch = jamnagarBlock.match(/Honey\s+Gulf\.?[\s\S]{0,160}?:\s*[^0-9]*(\d{3,4})/i)
+      const europeMatch = jamnagarBlock.match(/Honey\s+Europe(?:\/U\.?K\.?)?\.?[\s\S]{0,160}?:\s*[^0-9]*(\d{3,4})/i)
+      const dateMatch = normalizedItem.match(/Date\s*:\s*(\d{2}\.\d{2}\.\d{4})/i)
       const date = dateMatch ? dateMatch[1] : ''
       return {
         localRate: localRate ?? 0,
@@ -98,31 +99,34 @@ export function parseBrassB2BRate(xmlText: string) {
 }
 
 async function fetchMarketRateViaProxy() {
-  const url = MARKET_RATE_URL
+  const separator = MARKET_RATE_URL.includes('?') ? '&' : '?'
+  const url = `${MARKET_RATE_URL}${separator}_=${Date.now()}`
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 10_000)
   try {
     const res = await fetch(url, {
+      cache: 'no-store',
       headers: {
         Accept: 'application/rss+xml,application/xml,text/xml,*/*',
+        'Cache-Control': 'no-cache',
       },
       signal: controller.signal,
     })
     const txt = await res.text()
     if (!res.ok) {
-      return { text: '', source: url, error: `Proxy returned ${res.status}` }
+      return { text: '', source: MARKET_RATE_URL, error: `Proxy returned ${res.status}` }
     }
     if (!txt || txt.length < 50) {
-      return { text: '', source: url, error: 'Proxy returned empty/short body' }
+      return { text: '', source: MARKET_RATE_URL, error: 'Proxy returned empty/short body' }
     }
     const lower = txt.toLowerCase()
     if (!lower.includes('<rss') && !lower.includes('<feed')) {
-      return { text: '', source: url, error: 'Proxy did not return RSS/XML response' }
+      return { text: '', source: MARKET_RATE_URL, error: 'Proxy did not return RSS/XML response' }
     }
-    return { text: txt, source: url, error: '' }
+    return { text: txt, source: MARKET_RATE_URL, error: '' }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown fetch error'
-    return { text: '', source: url, error: msg }
+    return { text: '', source: MARKET_RATE_URL, error: msg }
   } finally {
     clearTimeout(timeout)
   }
