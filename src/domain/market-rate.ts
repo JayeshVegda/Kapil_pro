@@ -36,29 +36,65 @@ function dayRange(dateIso: string) {
   }
 }
 
-export function parseBrassB2BRate(xmlText: string) {
+export type ParsedBrassBulletin = {
+  localRate: number
+  honeyGulf: number
+  honeyEurope: number
+  date: string
+  isoDate: string
+}
+
+export function shouldAutoFetchTodayMarketRate({
+  requestedDate,
+  todayIso,
+  hasExactDayRecord,
+}: {
+  requestedDate: string
+  todayIso: string
+  hasExactDayRecord: boolean
+}) {
+  return requestedDate === todayIso && !hasExactDayRecord
+}
+
+export function parseBrassB2BBulletins(xmlText: string): ParsedBrassBulletin[] {
   const items = xmlText.match(/<item>[\s\S]*?<\/item>/gi) ?? [xmlText]
   const localPatterns = [
     /Brass\s+Vilaity[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i,
     /Brass\s+Vilality[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i,
     /Local[\s\S]{0,40}?:\s*[^0-9]*(\d{3,4})/i,
   ]
-  const parsedItems = items.map((item) => {
-    const jamnagarBlock = (item.match(/Jamnagar[\s\S]*?(?:Delhi|Copper|MCX|Disclaimer)/i) || [item])[0]
-    let localRate: number | null = null
-    for (const pattern of localPatterns) {
-      const m = jamnagarBlock.match(pattern)
-      if (m) {
-        localRate = Number(m[1])
-        break
+  const parsedItems = items
+    .map((item) => {
+      const jamnagarBlock = (item.match(/Jamnagar[\s\S]*?(?:Delhi|Zinc|Copper|MCX|Disclaimer)/i) || [item])[0]
+      let localRate: number | null = null
+      for (const pattern of localPatterns) {
+        const m = jamnagarBlock.match(pattern)
+        if (m) {
+          localRate = Number(m[1])
+          break
+        }
       }
-    }
-    const dateMatch = item.match(/Date\s*:\s*(\d{2}\.\d{2}\.\d{4})/i)
-    return { localRate, date: dateMatch ? dateMatch[1] : '' }
-  }).filter((item) => item.localRate != null && item.localRate > 0)
-  if (parsedItems.length === 0) return { localRate: null, date: '' }
-  parsedItems.sort((a, b) => normalizeFeedDate(b.date).localeCompare(normalizeFeedDate(a.date)))
-  return parsedItems[0]
+      const gulfMatch = jamnagarBlock.match(/Honey\s+Gulf\.?[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i)
+      const europeMatch = jamnagarBlock.match(/Honey\s+Europe(?:\/U\.?K\.?)?\.?[\s\S]{0,80}?:\s*[^0-9]*(\d{3,4})/i)
+      const dateMatch = item.match(/Date\s*:\s*(\d{2}\.\d{2}\.\d{4})/i)
+      const date = dateMatch ? dateMatch[1] : ''
+      return {
+        localRate: localRate ?? 0,
+        honeyGulf: gulfMatch ? Number(gulfMatch[1]) : 0,
+        honeyEurope: europeMatch ? Number(europeMatch[1]) : 0,
+        date,
+        isoDate: normalizeFeedDate(date),
+      }
+    })
+    .filter((item) => item.localRate > 0)
+  parsedItems.sort((a, b) => b.isoDate.localeCompare(a.isoDate))
+  return parsedItems
+}
+
+export function parseBrassB2BRate(xmlText: string) {
+  const latest = parseBrassB2BBulletins(xmlText)[0]
+  if (!latest) return { localRate: null, date: '' }
+  return { localRate: latest.localRate, date: latest.date }
 }
 
 async function fetchMarketRateViaProxy() {
@@ -92,27 +128,66 @@ async function fetchMarketRateViaProxy() {
   }
 }
 
-async function saveMarketRateDayRecord(rate: number, rateDate: string) {
+async function saveMarketRateDayRecord(
+  rate: number,
+  rateDate: string,
+  extra?: { honeyGulf?: number; honeyEurope?: number },
+) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(rateDate)
     ? rateDate
     : getLocalIsoDate()
+  const honeyGulf = extra?.honeyGulf ?? 0
+  const honeyEurope = extra?.honeyEurope ?? 0
   const payload = {
     date: day,
     vilaity: rate,
+    honey_gulf: honeyGulf,
+    honey_europe: honeyEurope,
     source: 'rss_auto',
     note: 'Jamnagar local rate',
   }
   const range = dayRange(day)
   const existing = await pb.collection('brass_rates').getFirstListItem(`date >= "${range.start}" && date < "${range.end}"`).catch(() => null)
   if (existing) {
-    await pb.collection('brass_rates').update(existing.id, { vilaity: rate })
+    const patch: Record<string, unknown> = { vilaity: rate }
+    if (honeyGulf > 0 && Number(existing.honey_gulf ?? 0) === 0) patch.honey_gulf = honeyGulf
+    if (honeyEurope > 0 && Number(existing.honey_europe ?? 0) === 0) patch.honey_europe = honeyEurope
+    await pb.collection('brass_rates').update(existing.id, patch)
     return
   }
-  await pb.collection('brass_rates').create({
-    ...payload,
-    honey_gulf: 0,
-    honey_europe: 0,
-  })
+  await pb.collection('brass_rates').create(payload)
+}
+
+async function backfillMissingFeedRates(bulletins: ParsedBrassBulletin[]) {
+  if (bulletins.length === 0) return
+  const oldestIso = bulletins[bulletins.length - 1].isoDate
+  const existingRows = await pb.collection('brass_rates').getFullList({
+    filter: `date >= "${oldestIso}"`,
+    fields: 'id,date,vilaity,honey_gulf,honey_europe',
+  }).catch(() => null)
+  if (!existingRows) return
+  const byDay = new Map(existingRows.map((row) => [String(row.date || '').slice(0, 10), row]))
+  for (const bulletin of bulletins) {
+    const existing = byDay.get(bulletin.isoDate)
+    if (!existing) {
+      await pb.collection('brass_rates').create({
+        date: bulletin.isoDate,
+        vilaity: bulletin.localRate,
+        honey_gulf: bulletin.honeyGulf,
+        honey_europe: bulletin.honeyEurope,
+        source: 'rss_auto',
+        note: 'Jamnagar local rate',
+      })
+      continue
+    }
+    const patch: Record<string, unknown> = {}
+    if (Number(existing.vilaity ?? 0) !== bulletin.localRate) patch.vilaity = bulletin.localRate
+    if (bulletin.honeyGulf > 0 && Number(existing.honey_gulf ?? 0) === 0) patch.honey_gulf = bulletin.honeyGulf
+    if (bulletin.honeyEurope > 0 && Number(existing.honey_europe ?? 0) === 0) patch.honey_europe = bulletin.honeyEurope
+    if (Object.keys(patch).length > 0) {
+      await pb.collection('brass_rates').update(existing.id, patch)
+    }
+  }
 }
 
 async function loadMarketRateDayRecord(dateIso: string) {
@@ -222,18 +297,22 @@ export function useMarketRate(targetDate = getTodayLocalIso()) {
   const refresh = useCallback(async (options?: { isAuto?: boolean; targetDate?: string }) => {
     const isAuto = Boolean(options?.isAuto)
     const requestedDate = options?.targetDate || targetDate || getTodayLocalIso()
-    setState((prev) => ({ ...prev, status: isAuto ? 'Auto update in progress...' : 'Refreshing...' }))
+    setState((prev) => ({
+      ...prev,
+      status: prev.rate > 0 ? prev.status : isAuto ? 'Auto update in progress...' : 'Refreshing...',
+    }))
     const fetched = await fetchMarketRateViaProxy()
     if (!fetched.text) {
       const nearest = await loadNearestMarketRateRecord(requestedDate)
       if (nearest) {
+        const previousRate = await loadPreviousMarketRateRecord(requestedDate)
         const fallback: MarketRateState = {
           rate: nearest.rate,
           rateDate: nearest.rateDate,
           status: `Using saved rate for ${nearest.rateDate}`,
           source: 'db-fallback',
-          previousRate: null,
-          change: null,
+          previousRate,
+          change: previousRate == null ? null : nearest.rate - previousRate,
         }
         setState(fallback)
         saveCachedMarketRate(fallback)
@@ -242,8 +321,9 @@ export function useMarketRate(targetDate = getTodayLocalIso()) {
       setState((prev) => ({ ...prev, status: `Fetch failed: ${fetched.error || 'unknown error'}` }))
       return false
     }
-    const parsed = parseBrassB2BRate(fetched.text)
-    if (!parsed.localRate) {
+    const bulletins = parseBrassB2BBulletins(fetched.text)
+    const latest = bulletins[0]
+    if (!latest) {
       const nearest = await loadNearestMarketRateRecord(requestedDate)
       if (nearest) {
         const fallback: MarketRateState = {
@@ -262,33 +342,59 @@ export function useMarketRate(targetDate = getTodayLocalIso()) {
       setState((prev) => ({ ...prev, status: 'BrassB2B feed fetched but no valid local rate was found.' }))
       return false
     }
-    const normalizedDate = normalizeFeedDate(parsed.date)
+    const matchingDay = bulletins.find((item) => item.isoDate === requestedDate)
+    const chosen = matchingDay ?? latest
+    const normalizedDate = chosen.isoDate
+    const feedPrev = bulletins.find((item) => item.isoDate < normalizedDate)?.localRate ?? null
+    const previousRate = feedPrev ?? (await loadPreviousMarketRateRecord(normalizedDate))
+    const hasRequestedDay = chosen.isoDate === requestedDate
     const next: MarketRateState = {
-      rate: parsed.localRate,
-      rateDate: parsed.date || formatFullDate(normalizedDate),
-      status: isAuto ? 'Daily rate loaded' : 'Rate refreshed',
+      rate: chosen.localRate,
+      rateDate: chosen.date || formatFullDate(normalizedDate),
+      status: hasRequestedDay
+        ? isAuto ? 'Daily rate loaded' : 'Rate refreshed'
+        : `Using saved rate for ${chosen.date || formatFullDate(normalizedDate)}`,
       source: fetched.source,
-      previousRate: null,
-      change: null,
+      previousRate,
+      change: previousRate == null ? null : chosen.localRate - previousRate,
     }
     setState(next)
-    saveCachedMarketRate(next)
-    void saveMarketRateDayRecord(parsed.localRate, normalizedDate).catch((error) => {
-      const message = error instanceof Error ? error.message : 'database save failed'
-      setState((prev) => ({ ...prev, status: `Rate loaded from BrassB2B; database save failed: ${message}` }))
-    })
+    if (requestedDate === getTodayLocalIso()) {
+      saveCachedMarketRate(next)
+    }
+    void (async () => {
+      try {
+        if (bulletins.length > 1) {
+          await backfillMissingFeedRates(bulletins)
+        } else {
+          await saveMarketRateDayRecord(chosen.localRate, normalizedDate, {
+            honeyGulf: chosen.honeyGulf,
+            honeyEurope: chosen.honeyEurope,
+          })
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'database save failed'
+        setState((prev) => ({ ...prev, status: `Rate loaded from BrassB2B; database save failed: ${message}` }))
+      }
+    })()
     return true
   }, [targetDate])
 
   useEffect(() => {
     const requestedDate = targetDate || getTodayLocalIso()
-    if (requestedDate === getTodayLocalIso()) {
+    const todayIso = getTodayLocalIso()
+    if (requestedDate === todayIso) {
       loadCachedMarketRate(setState)
     }
-    void (async () => {
+    let cancelled = false
+    let lastAutoAttemptAt = 0
+
+    const syncStartupOrFocus = async () => {
       const exactDay = await loadMarketRateDayRecord(requestedDate)
+      if (cancelled) return
       if (exactDay) {
         const previousRate = await loadPreviousMarketRateRecord(requestedDate)
+        if (cancelled) return
         const next: MarketRateState = {
           rate: exactDay.rate,
           rateDate: exactDay.rateDate,
@@ -298,10 +404,11 @@ export function useMarketRate(targetDate = getTodayLocalIso()) {
           change: previousRate == null ? null : exactDay.rate - previousRate,
         }
         setState(next)
-        if (requestedDate === getTodayLocalIso()) saveCachedMarketRate(next)
+        if (requestedDate === todayIso) saveCachedMarketRate(next)
         return
       }
       const nearest = await loadNearestMarketRateRecord(requestedDate)
+      if (cancelled) return
       if (nearest) {
         const next: MarketRateState = {
           rate: nearest.rate,
@@ -312,22 +419,45 @@ export function useMarketRate(targetDate = getTodayLocalIso()) {
           change: null,
         }
         setState(next)
-        if (requestedDate === getTodayLocalIso()) saveCachedMarketRate(next)
-        return
+        if (requestedDate === todayIso) saveCachedMarketRate(next)
       }
-      if (requestedDate === getTodayLocalIso()) {
+      if (shouldAutoFetchTodayMarketRate({ requestedDate, todayIso, hasExactDayRecord: false })) {
+        lastAutoAttemptAt = Date.now()
         void refresh({ isAuto: true, targetDate: requestedDate })
         return
       }
-      setState({
-        rate: 0,
-        rateDate: requestedDate,
-        status: `No saved market rate found for ${formatFullDate(requestedDate)}`,
-        source: 'db',
-        previousRate: null,
-        change: null,
-      })
-    })()
+      if (!nearest) {
+        setState({
+          rate: 0,
+          rateDate: requestedDate,
+          status: `No saved market rate found for ${formatFullDate(requestedDate)}`,
+          source: 'db',
+          previousRate: null,
+          change: null,
+        })
+      }
+    }
+
+    void syncStartupOrFocus()
+
+    if (typeof window === 'undefined' || requestedDate !== todayIso) {
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const handleWakeOrFocus = () => {
+      if (document.visibilityState === 'hidden') return
+      if (Date.now() - lastAutoAttemptAt < 60_000) return
+      void syncStartupOrFocus()
+    }
+    window.addEventListener('focus', handleWakeOrFocus)
+    document.addEventListener('visibilitychange', handleWakeOrFocus)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', handleWakeOrFocus)
+      document.removeEventListener('visibilitychange', handleWakeOrFocus)
+    }
   }, [refresh, targetDate])
 
   return { marketRate: state, refreshMarketRate: refresh }

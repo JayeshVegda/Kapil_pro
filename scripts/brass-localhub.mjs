@@ -76,5 +76,4 @@ if (!items.length) {
 
 const rssXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>${escapeXml(CHANNEL)} (local Telegram)</title><link>${escapeXml(targetUrl)}</link><description>Jamnagar Brass Scrap Reference Rates</description>${items.join('')}</channel></rss>`
 
-process.stdout.write(rssXml)
-process.exit(0)
+process.stdout.end(rssXml)

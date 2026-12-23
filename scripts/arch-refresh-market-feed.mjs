@@ -3,8 +3,11 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { parseBrassBulletinsFromRss } from './brass-bulletin.mjs'
 import { fileURLToPath } from 'node:url'
 
-const [target] = process.argv.slice(2)
+const positional = process.argv.slice(2).filter((arg) => !arg.startsWith('--'))
+const flags = new Set(process.argv.slice(2).filter((arg) => arg.startsWith('--')))
+const [target] = positional
 if (!target) throw new Error('Supply a target RSS cache path')
+const force = flags.has('--force')
 
 const indiaClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -14,34 +17,44 @@ const now = new Date()
 const parts = Object.fromEntries(indiaClock.formatToParts(now).map(({ type, value }) => [type, value]))
 const secondsToday = Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second)
 const opens = 10 * 3600 + 30 * 60
-const closes = 11 * 3600
-if (secondsToday < opens || secondsToday >= closes) {
-  console.log('Outside the 10:30–11:00 IST feed window. No upstream request.')
-  process.exit(0)
-}
 
 const today = [parts.year, parts.month, parts.day].join('-')
-const containsToday = (feed) => parseBrassBulletinsFromRss(feed).some((bulletin) => bulletin.date === today)
+const yesterdayDate = new Date(`${today}T00:00:00Z`)
+yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1)
+const yesterday = yesterdayDate.toISOString().slice(0, 10)
+
+let cachedDates = []
 try {
-  if (containsToday(readFileSync(target, 'utf8'))) {
-    console.log('Today’s bulletin is already saved. No upstream request.')
-    process.exit(0)
-  }
+  cachedDates = parseBrassBulletinsFromRss(readFileSync(target, 'utf8')).map((bulletin) => bulletin.date)
 } catch (error) {
   if (error.code !== 'ENOENT') throw error
 }
 
+const hasToday = cachedDates.includes(today)
+if (!force && hasToday) {
+  console.log('Today’s bulletin is already saved. No upstream request.')
+  process.exit(0)
+}
+
+const latestCachedDate = cachedDates.sort().at(-1) || ''
+const missingYesterdayOrOlder = latestCachedDate < yesterday
+if (!force && secondsToday < opens && !missingYesterdayOrOlder) {
+  console.log('Before 10:30 IST and previous bulletin is already cached. No upstream request.')
+  process.exit(0)
+}
+
 const helper = fileURLToPath(new URL('./brass-localhub.mjs', import.meta.url))
-const remainingMs = (closes - secondsToday) * 1000 - now.getMilliseconds()
 const feed = execFileSync(process.execPath, [helper], {
-  encoding: 'utf8', timeout: Math.min(25000, remainingMs), maxBuffer: 8388608,
+  encoding: 'utf8', timeout: 25000, maxBuffer: 8388608,
 })
-if (!containsToday(feed)) {
-  console.log('Today’s bulletin is not available. Keeping the saved feed.')
+const freshBulletins = parseBrassBulletinsFromRss(feed)
+const freshLatest = freshBulletins.map((b) => b.date).sort().at(-1) || ''
+if (freshBulletins.length === 0 || (!force && freshLatest <= latestCachedDate)) {
+  console.log('No newer BrassB2B bulletin available yet. Keeping the saved feed.')
   process.exit(0)
 }
 
 const temporary = target + '.next'
 writeFileSync(temporary, feed, { mode: 0o600 })
 renameSync(temporary, target)
-console.log('Saved today’s BrassB2B bulletin.')
+console.log(`Saved BrassB2B feed through ${freshLatest}.`)
