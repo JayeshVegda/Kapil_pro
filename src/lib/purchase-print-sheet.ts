@@ -16,8 +16,8 @@ export const PURCHASE_SHEET_STYLES = `
   .purchase-compact-chitty tbody td, .purchase-compact-chitty tbody th { padding:1.1mm .8mm; }
   .purchase-compact-chitty tbody th:first-child { padding-left:2mm; }
   .purchase-compact-chitty tbody td:last-child { padding-right:2mm; }
-  .purchase-compact-chitty [data-chitty-part=net] { margin-top:1.4mm; padding:1.2mm 0; background:#f1f5f9; border-radius:2px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-  .purchase-compact-chitty [data-chitty-part=net] > div { padding:0 2mm; }
+  .purchase-compact-chitty [data-chitty-part=net] { margin-top:1.2mm; padding:1mm 2mm; background:#f1f5f9; border-radius:3px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .purchase-compact-chitty [data-chitty-part=net] > div { padding:0; }
   .purchase-compact-chitty [data-chitty-part=net] h2 { font-size:10px; }
   .purchase-compact-chitty [data-chitty-part=net] strong { font-size:13px; line-height:1.2; }
   .purchase-compact-chitty [data-chitty-part=breakdown] { margin-top:1.2mm; padding:1.2mm 2mm; background:#f8fafc; border-color:#e2e8f0; border-radius:3px; line-height:1.25; -webkit-print-color-adjust:exact; print-color-adjust:exact; }

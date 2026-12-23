@@ -306,10 +306,10 @@ export function BillChitty({
         </dl>
       </section>}
 
-      <section data-chitty-part="net" className="mt-2 border-y border-border bg-secondary/70 py-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-2">
+      <section data-chitty-part="net" className="mt-1.5 rounded-md border border-border bg-secondary/80 px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
           <h2 className="text-xs font-bold tracking-wide text-foreground">BILL NET AMOUNT</h2>
-          <strong className="font-mono text-lg font-black tabular-nums text-foreground">{formatPaiseInr(totals.netPaise)}</strong>
+          <strong className="font-mono text-base font-extrabold leading-tight tabular-nums text-foreground">{formatPaiseInr(totals.netPaise)}</strong>
         </div>
       </section>
 
