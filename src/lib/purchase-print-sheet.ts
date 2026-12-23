@@ -22,6 +22,7 @@ export const PURCHASE_SHEET_STYLES = `
   .purchase-compact-chitty [data-chitty-part=net] strong { font-size:13px; line-height:1.2; }
   .purchase-compact-chitty [data-chitty-part=breakdown] { margin-top:1.2mm; padding:1.2mm 2mm; background:#f8fafc; border-color:#e2e8f0; border-radius:3px; line-height:1.25; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   .purchase-compact-chitty [data-chitty-part=breakdown] h2 { font-size:9.5px; letter-spacing:.035em; }
+  .purchase-compact-chitty [data-chitty-part=adjustment-amount] { font-size:11.5px; line-height:1.2; }
   .purchase-compact-chitty [data-chitty-part=credit-amount] { font-size:12px; line-height:1.2; }
   .purchase-compact-chitty [data-chitty-part=credit-total] { font-size:13px; line-height:1.2; }
   .purchase-compact-chitty [data-chitty-part=due] { margin-top:1.6mm; padding:1.4mm 2mm .2mm; border-top-width:1.5px; }

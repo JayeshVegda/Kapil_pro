@@ -290,23 +290,28 @@ export function BillChitty({
         </ol>
       </div>}
 
+      {adjustments.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
+        <h2 className="font-bold text-foreground">ADJUSTMENTS</h2>
+        <dl className="mt-1 divide-y divide-border/60">
+          {adjustments.map((row, index) => <div key={index} className="flex items-baseline justify-between gap-3 py-1">
+            <dt className="min-w-0 break-words text-xs text-foreground">
+              {row.hasNote && <StickyNote size={13} className="mr-1 inline-block align-text-bottom text-muted-foreground" aria-hidden="true" />}
+              {row.amount < 0 ? 'Less' : 'Add'}: {row.label}
+            </dt>
+            <dd data-chitty-part="adjustment-amount" className={`shrink-0 font-mono text-sm font-bold tabular-nums ${row.amount < 0 ? 'text-due' : 'text-success'}`}>
+              {signedMoney(row.amount)}
+            </dd>
+          </div>)}
+          {adjustments.length > 1 && <div className="mt-1 flex items-baseline justify-between gap-3 border-t border-border pt-1.5 font-semibold text-foreground"><dt className="text-xs">Adjustments total</dt><dd className="font-mono text-sm font-bold tabular-nums">{signedMoney(adjustmentsTotal)}</dd></div>}
+        </dl>
+      </section>}
+
       <section data-chitty-part="net" className="mt-2 border-y border-border bg-secondary/70 py-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-2">
           <h2 className="text-xs font-bold tracking-wide text-foreground">BILL NET AMOUNT</h2>
           <strong className="font-mono text-lg font-black tabular-nums text-foreground">{formatPaiseInr(totals.netPaise)}</strong>
         </div>
       </section>
-
-      {adjustments.length > 0 && <section data-chitty-part="breakdown" className={breakdownCardClass}>
-        <h2 className="font-bold text-foreground">ADJUSTMENTS</h2>
-        <dl className="mt-0.5">
-          {adjustments.map((row, index) => <div key={index} className={`flex justify-between gap-2 py-0.5 ${row.amount < 0 ? 'text-due' : 'text-success'}`}>
-            <dt className="min-w-0 break-words">{row.hasNote && <StickyNote size={13} className="mr-1 inline-block align-text-bottom" aria-hidden="true" />}{row.amount < 0 ? 'Less' : 'Add'}: {row.label}</dt>
-            <dd className="shrink-0 font-mono font-semibold tabular-nums">{signedMoney(row.amount)}</dd>
-          </div>)}
-          {adjustments.length > 1 && <div className="mt-1 flex justify-between gap-2 border-t border-border pt-1 font-semibold text-foreground"><dt>Adjustments total</dt><dd className="font-mono tabular-nums">{signedMoney(adjustmentsTotal)}</dd></div>}
-        </dl>
-      </section>}
 
       {totals.rcmLiabilityPaise > 0 && <p className="mt-2 text-muted-foreground">RCM liability ({data.gstRateBp / 100}%) · {signedMoney(totals.rcmLiabilityPaise)} · outside bill net</p>}
 

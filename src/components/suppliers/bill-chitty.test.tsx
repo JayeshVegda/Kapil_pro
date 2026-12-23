@@ -191,6 +191,9 @@ describe('BillChitty UI standardization', () => {
   it('renders dated payments as prominent credits with Total Credit when multiple payments exist', () => {
     const html = renderToStaticMarkup(<BillChitty data={sampleData()} />)
     expect(html).toContain('>PAYMENT<')
+    expect(html).toContain('>ADJUSTMENTS<')
+    expect(html.indexOf('>ADJUSTMENTS<')).toBeLessThan(html.indexOf('BILL NET AMOUNT'))
+    expect(html.indexOf('BILL NET AMOUNT')).toBeLessThan(html.indexOf('>PAYMENT<'))
     expect(html).toContain('Paid on 03-11-2026 (cash)')
     expect(html).toContain('−₹15,000.00')
     expect(html).toContain('data-chitty-part="credit-amount"')
